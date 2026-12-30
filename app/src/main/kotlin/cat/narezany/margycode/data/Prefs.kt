@@ -12,7 +12,9 @@ data class Prefs(
     val recent: List<String> = emptyList(),
     /** Chosen variant (thinking level) per model ref; missing means the model's default. */
     val variants: Map<String, String> = emptyMap(),
-    val theme: String = "system",
+    val theme: String = "amoled",
+    /** Last opened chat, restored on the next launch so a running answer is picked up where it was left. */
+    val lastSession: String = "",
     val dynamic: Boolean = false,
     /** Where new chats work; empty means the app's own workspace. */
     val folder: String = "",
@@ -31,6 +33,7 @@ data class Prefs(
         "recent" to JSONArray(recent),
         "variants" to JSONObject(variants),
         "theme" to theme,
+        "lastSession" to lastSession,
         "dynamic" to dynamic,
         "folder" to folder,
         "linux" to linux,
@@ -49,7 +52,8 @@ data class Prefs(
                 favourites = o.optJSONArray("favourites").strings(),
                 recent = o.optJSONArray("recent").strings(),
                 variants = o.optJSONObject("variants")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } } ?: emptyMap(),
-                theme = o.str("theme") ?: "system",
+                theme = o.str("theme") ?: "amoled",
+                lastSession = o.str("lastSession") ?: "",
                 dynamic = o.optBoolean("dynamic"),
                 folder = o.str("folder") ?: "",
                 linux = o.optBoolean("linux", true),

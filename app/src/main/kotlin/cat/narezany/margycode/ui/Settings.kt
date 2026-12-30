@@ -50,7 +50,7 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
     Page(tr("Настройки", "Settings"), back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
             Section(tr("Оформление", "Look"))
-            for ((v, label) in listOf("system" to tr("Как в системе", "As the system"), "light" to tr("Светлая", "Light"), "dark" to tr("Тёмная", "Dark"))) {
+            for ((v, label) in listOf("amoled" to tr("AMOLED чёрная", "AMOLED black"), "dark" to tr("Тёмная", "Dark"), "light" to tr("Светлая", "Light"), "system" to tr("Как в системе", "As the system"))) {
                 Row(Modifier.fillMaxWidth().clickable { brain.update { it.copy(theme = v) } }.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(brain.prefs.theme == v, { brain.update { it.copy(theme = v) } })
@@ -63,7 +63,7 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(tr("Цвета обоев", "Wallpaper colours"))
-                    Text(tr("Вместо мятного", "Instead of the mint"), style = MaterialTheme.typography.bodySmall,
+                    Text(tr("Акцент из обоев (кроме AMOLED)", "Accent from wallpaper (except AMOLED)"), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(brain.prefs.dynamic, { v -> brain.update { it.copy(dynamic = v) } })
@@ -118,17 +118,17 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Logo(44)
                     Column(Modifier.padding(start = 14.dp)) {
-                        Text("MargyCode ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("Narezany", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Ras4.Code ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(tr("Форк MargyCode (MIT) · Narezany · ras4ek", "A fork of MargyCode (MIT) · Narezany · ras4ek"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 Text(tr("Внутри работает настоящий opencode 2.2.5 (MIT), собранный под Android на официальном Bun. Ключи и чаты хранятся только на телефоне.",
                     "Inside runs real opencode 2.2.5 (MIT), built for Android on the official Bun. Keys and chats stay on the phone."),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(tr("Сделано с Claude Opus 5.5", "Made with Claude Opus 5.5"), style = MaterialTheme.typography.bodySmall,
+                Text(tr("Исходники: github.com/ras4ek/Ras4-code", "Sources: github.com/ras4ek/Ras4-code"), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton({ uri.openUri("https://narez.xyz") }) { Text("narez.xyz") }
+                    TextButton({ uri.openUri("https://github.com/ras4ek/Ras4-code") }) { Text("GitHub") }
                     TextButton({ uri.openUri("https://opencode.ai") }) { Text("opencode.ai") }
                     TextButton({ uri.openUri("https://models.dev") }) { Text("models.dev") }
                 }

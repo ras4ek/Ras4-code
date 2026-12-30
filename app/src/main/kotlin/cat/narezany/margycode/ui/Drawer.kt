@@ -63,7 +63,7 @@ import java.util.Calendar
 
 @Composable
 fun Logo(size: Int) {
-    Surface(color = androidx.compose.ui.graphics.Color(0xFF8DD1B0), shape = RoundedCornerShape((size * 0.24f).dp),
+    Surface(color = androidx.compose.ui.graphics.Color(0xFF0B0B10), shape = RoundedCornerShape((size * 0.24f).dp),
         modifier = Modifier.size(size.dp)) {
         // the drawable is the adaptive icon's 108 dp with the visible 72 in the middle
         Icon(painterResource(R.drawable.ic_launcher_foreground), null, tint = androidx.compose.ui.graphics.Color.Unspecified,
@@ -113,12 +113,12 @@ fun Drawer(brain: Brain, close: () -> Unit) {
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(me.display, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("MargyCode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Ras4.Code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Logo(34)
                 Column(Modifier.padding(start = 12.dp)) {
-                    Text("MargyCode", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Ras4.Code", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     Text(tr("Войти в аккаунт Margy", "Sign in to Margy"), style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
                 }

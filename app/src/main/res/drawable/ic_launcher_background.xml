@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MargyT's mint -->
+<!-- Ras4.Code: true black for AMOLED screens -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="#FF8DD1B0" />
+    <solid android:color="#FF000000" />
 </shape>
