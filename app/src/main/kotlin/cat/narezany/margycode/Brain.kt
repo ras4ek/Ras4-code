@@ -238,7 +238,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     private suspend fun boot() {
         engineError = if (engine.running) "" else null
-        withContext(Dispatchers.IO) { (ctx as? Ras4App)?.builtin?.start() }
+        withContext(Dispatchers.IO) { runCatching { (ctx as? Ras4App)?.builtin?.start() } }
         // the local server goes first: opencode is told its address when it starts
         localError = runCatching { local.start(prefs.localContext, 0) }.exceptionOrNull()?.message
         if (!engine.running) {

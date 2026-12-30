@@ -212,7 +212,7 @@ class MargytTools(
                     "Дневник мода, куда пишет margyt().log и куда попадает падение плагина. Новые строки в конце.",
                     "The mod's diary, where margyt().log goes and where a plugin's crash is written. Newest last.",
                 ),
-                schema(
+                schema(emptyList(),
                     "limit" to intProp("How many of the newest lines; default 200."),
                     "filter" to stringProp("Only lines containing this text."),
                 ),
@@ -304,7 +304,7 @@ class MargytTools(
                     "Дерево view на экране: класс, id, текст, позиция, можно ли нажать. Так находят, за что зацепиться.",
                     "The views on the current screen as a tree: class, id, text, position, whether it's clickable. This is how you find what to hook.",
                 ),
-                schema(
+                schema(emptyList(),
                     "under" to stringProp("Only inside this view id or class name."),
                     "depth" to intProp("How deep to walk; default 40."),
                 ),
@@ -403,7 +403,7 @@ class MargytTools(
             out += McpTool(
                 "open",
                 tr("Открыть activity внутри TikTok или ссылку в TikTok.", "Open an activity inside TikTok or a link in it."),
-                phoneSchema(
+                phoneSchema(emptyList(),
                     "activity" to stringProp("Full activity class name inside TikTok."),
                     "url" to stringProp("URL to open inside TikTok."),
                 ),
