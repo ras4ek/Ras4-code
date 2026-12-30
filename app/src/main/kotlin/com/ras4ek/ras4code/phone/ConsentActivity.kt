@@ -35,7 +35,7 @@ class ConsentActivity : Activity() {
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
         val mint = Color.parseColor("#5EEAD4")
-        val text = Color.parseColor("#E8ECEB")
+        val foreground = Color.parseColor("#E8ECEB")
         val muted = Color.parseColor("#9BA3A8")
         val card = Color.parseColor("#141518")
 
@@ -50,7 +50,7 @@ class ConsentActivity : Activity() {
 
         root.addView(TextView(this).apply {
             text = tr("Агент просит доступ к телефону", "The agent asks to use the phone")
-            setTextColor(text)
+            setTextColor(foreground)
             textSize = 24f
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -70,7 +70,7 @@ class ConsentActivity : Activity() {
 
         val cardView = TextView(this).apply {
             text = why
-            setTextColor(text)
+            setTextColor(foreground)
             textSize = 16f
             setLineSpacing(0f, 1.15f)
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -91,7 +91,7 @@ class ConsentActivity : Activity() {
             text = label
             isAllCaps = false
             textSize = 16f
-            setTextColor(if (filled) Color.parseColor("#00201C") else text)
+            setTextColor(if (filled) Color.parseColor("#00201C") else foreground)
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 if (filled) setColor(mint) else {
