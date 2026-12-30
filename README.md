@@ -1,153 +1,50 @@
-<div align="center">
+# Ras4.Code
 
-<img src="assets/banner.png" alt="MargyCode" width="640">
+**Ras4.Code** — Android-клиент для [opencode](https://opencode.ai) на телефоне. Это форк **MargyCode** (MIT, автор Narezany) с переработанным интерфейсом и функциями v0.2.
 
-**An AI client for Android with the real opencode inside.**
-The models, providers and agent of [opencode](https://opencode.ai), in an app made for a phone.
+Приложение запускает настоящий `opencode` (2.2.5) на телефоне и общается с ним по HTTP API — те же модели, провайдеры и агент, что и в opencode, но с интерфейсом под палец. Android 9+, только arm64, без root.
 
-[![store](https://img.shields.io/badge/get%20it-Margy%20Store-1F6B4F?style=flat-square)](https://margy.narez.xyz/app/109)
-[![site](https://img.shields.io/badge/site-margy.narez.xyz-8DD1B0?style=flat-square)](https://margy.narez.xyz)
-[![channel](https://img.shields.io/badge/channel-margymods-8DD1B0?style=flat-square)](https://t.me/margymods)
-[![licence](https://img.shields.io/badge/licence-MIT-8DD1B0?style=flat-square)](#licence)
+## Что умеет
 
-</div>
+- **AMOLED-тема** — чёрный фон, экономит батарею и глаза.
+- **Подсветка кода и превью HTML** — код в ответах подсвечивается, HTML-файлы можно открыть во встроенном предпросмотре (в песочнице).
+- **Работа в фоне** — движок живёт в foreground-сервисе, HF-подключение переподключается само, чат продолжается после сворачивания приложения (в том числе после перезапуска).
+- **Свой API-провайдер** — любой OpenAI-совместимый сервер: base URL, ключ, список моделей. Плюс OpenCode Go/Zen, бесплатные модели, ChatGPT, GitHub Copilot, Claude и модели на самом телефоне (llama.cpp).
+- **Управление телефоном** — агент видит экран, нажимает, свайпает, печатает, открывает приложения и ставит APK. Доступ спрашивается уведомлением и действует 30 минут после последнего действия; нужна включённая служба специальных возможностей Ras4.Code.
+- **MargyT** — сборка плагинов `.mtp` прямо на телефоне (ECJ + D8) и установка результата. Живое подключение к официальному MargyT не работает: он принимает только подпись MargyCode, а у Ras4.Code своя подпись и package. Офлайн-сборка `.mtp` работает без MargyT.
+- Всё остальное из MargyCode: Alpine Linux, Claude Code, skills, MCP, AGENTS.md, экспорт/импорт чатов, синхронизация через Margy Store.
 
----
+## Скачать APK
 
-MargyCode does not imitate opencode. It runs it: the app starts `opencode serve`
-on the phone and talks to it over its HTTP API, the same way opencode's desktop
-app does. So what works in opencode on a computer works here, and the screens
-are drawn for a thumb instead of a terminal.
+1. Открой вкладку **Actions** в этом репозитории.
+2. Выбери последний успешный запуск **Build Ras4.Code APK**.
+3. Внизу в разделе **Artifacts** скачай `Ras4.Code-apk` — внутри файл `Ras4.Code.apk`.
 
-Android 9 and up, arm64 only. No root. Keys and chats stay on the phone, unless
-you turn on chat sync yourself.
+APK подписывается постоянным ключом: хранилище ключа кэшируется в GitHub Actions (`ras4-signing-key-v1`), поэтому новые сборки ставятся поверх старых.
 
-## What it does
+## Как собирается
 
-<details>
-<summary><b>Every model opencode knows</b></summary>
+CI (`.github/workflows/build.yml`) на раннере GitHub: ставит JDK 17 и Android SDK 35, скачивает официальный APK MargyCode 0.2 (SHA-256 проверяется), забирает из него нативные библиотеки движка и toolkit для сборки плагинов, собирает `:app:assembleRelease` и подписывает `out/Ras4.Code.apk`.
 
-OpenCode Go and Zen, opencode's free models, sign-in with ChatGPT and GitHub
-Copilot, and an API key for any provider on models.dev. Your own providers, such
-as LM Studio, Ollama or a proxy, go into `opencode.json` as on a computer: the
-app has an editor for it, and you can paste the whole file.
+Локально: `./build.sh` (нужны JDK 17 и Android SDK; ключ `keys/ras4.p12` в git не хранится).
 
-The free models have a usage limit. On a VPN it can show up as already used, and
-the same models answered without one, so it seems to be counted by IP address.
-</details>
-
-<details>
-<summary><b>Claude on your Pro or Max plan</b></summary>
-
-This is opencode's own Claude Agent provider, which works through the official
-Claude Code. Anthropic publishes no build for Android, so the app downloads the
-Linux one from npm when you ask (about 145 MB) and runs it through musl's loader.
-It isn't in the apk and it isn't changed.
-
-You sign in to Claude Code itself: a link, a code, done. opencode and the app
-never see the token. A free Claude account won't work, because Claude Code isn't
-available on the free plan.
-</details>
-
-<details>
-<summary><b>An agent that can do things</b></summary>
-
-The model reads and writes files and runs commands, and you can follow each step.
-It works in a folder you pick for each new chat: the app's own folder, the whole
-phone storage, or a folder of your own. Anything outside the app's folder asks
-for Android's "all files" permission first, and opencode asks before it acts
-where its rules say so.
-</details>
-
-<details>
-<summary><b>A real Linux for it</b></summary>
-
-Android's shell has no package manager, so the app can install Alpine Linux
-(about 4 MB, from Alpine, checked by its hash) and run the model's commands there
-through proot. The model installs what it needs with `apk add`: Python, Node, git,
-compilers. Your folders keep their real paths inside.
-
-There is a small console in the settings for commands of your own.
-</details>
-
-<details>
-<summary><b>Models on the phone itself</b></summary>
-
-Gemma 4 and Qwen 3.5 from a list, or any GGUF file by its link on Hugging Face,
-run by llama.cpp. They work offline and cost nothing, and they are much slower
-and weaker than cloud models.
-
-Measured on a Snapdragon 8 Gen 2 with Gemma 4 E2B: up to 17 tokens a second on a
-cool phone, down to about 3 to 6 once it is hot. Reading the prompt is the slow
-part, at 20 to 30 tokens a second. opencode's tools add about 5000 tokens to it,
-which means over four minutes before the first word. So these models start in
-**Chat** mode, without tools, which takes about 20 seconds. **Agent** mode is one
-tap away if you are willing to wait.
-</details>
-
-<details>
-<summary><b>Skills, MCP and rules</b></summary>
-
-Skills from a `SKILL.md` or a zip, remote and local MCP servers, and global rules
-in `AGENTS.md`. They are kept where opencode keeps them.
-</details>
-
-<details>
-<summary><b>Limits</b></summary>
-
-Your Claude plan's windows, asked of Claude Code itself with no model call, and
-the OpenCode Go allowance with Zen budgets. opencode shows those two only when
-you sign in with an OpenCode account, not with a key alone.
-</details>
-
-<details>
-<summary><b>Chats: export, import and sync</b></summary>
-
-Any chat can be saved to a file in opencode's own transfer format and loaded back.
-
-Sign in with your [Margy Store](https://margy.narez.xyz) account, through Telegram
-or Google, and you can turn on sync to get your chats on another phone. It is off
-by default. Other people can't see your synced chats, but they are stored on the
-Margy server without end-to-end encryption, so don't turn it on for anything you
-wouldn't keep on someone else's server.
-</details>
-
-## How it is built
-
-| Path | What it is |
+| Путь | Что это |
 |---|---|
-| `app/` | the Android app: Kotlin and Compose, Material 3 |
-| `engine/build-engine.sh` | opencode 2.2.5 from source, on the official Bun for Android |
-| `engine/build-loader.sh` | musl's loader from Alpine and the wrapper for Claude Code |
-| `engine/build-linux.sh` | proot (Termux's fork) and the wrapper for Alpine |
-| `engine/build-llama.sh` | llama.cpp's server, in two builds picked by the phone's processor |
-| `assets/`, `art/` | the banner, the logo, and the scripts that draw them |
+| `app/` | Android-приложение: Kotlin, Jetpack Compose, Material 3 |
+| `engine/` | скрипты сборки opencode, musl-лоадера, proot и llama.cpp |
+| `assets/`, `art/` | баннер, иконка и скрипты, которые их рисуют |
+| `.github/workflows/build.yml` | сборка и подпись APK в GitHub Actions |
 
-The programs live in `jniLibs` under library names because that is the one place
-Android lets an app run programs from. Claude Code, Alpine and the models are not
-in the apk: the app downloads them from their own sources when you ask.
+## Ограничения
 
-## Building it yourself
+- Официальный MargyT не принимает Ras4.Code (подпись и package не совпадают), поэтому живые `margyt_*` инструменты не подключатся. Плагины `.mtp` всё равно собираются на телефоне и устанавливаются вручную или через `phone_install_apk`.
+- Для управления телефоном включи Ras4.Code в «Специальных возможностях». Если Android не даёт включить — «О приложении» → три точки → «Разрешить ограниченные настройки». На Android 11 может понадобиться разрешить показ уведомлений на весь экран для запроса доступа.
+- Синхронизация чатов и вход в аккаунт работают через Margy Store — это внешний сервис MargyCode.
 
-```sh
-engine/build-engine.sh
-engine/build-loader.sh
-engine/build-linux.sh
-engine/build-llama.sh
-./build.sh
-```
+## Лицензия и благодарности
 
-It expects a JDK 17 and the Android SDK with NDK 28; the paths are at the top of
-each script. `build.sh` signs with a key in `keys/`, which isn't in this
-repository, so make your own. Android will not put your build over the official
-one: remove that first.
+MIT, см. [LICENSE](LICENSE).
 
-## Licence
+Оригинальный [MargyCode](https://margy.narez.xyz/app/109) © 2026 Narezany, MIT. Форк Ras4.Code © 2026 ras4ek.
 
-MIT, in [LICENSE](LICENSE).
-
-The apk also carries opencode and Bun (MIT), musl (MIT), llama.cpp (MIT),
-[proot](https://github.com/termux/proot) (GPL-2.0) and talloc (LGPL-3.0), each
-under its own licence. The scripts above fetch and build their exact sources.
-
-MargyCode is not made by or affiliated with opencode, Anthropic, OpenAI or Google.
+В APK также входят opencode и Bun (MIT), musl (MIT), llama.cpp (MIT), [proot](https://github.com/termux/proot) (GPL-2.0) и talloc (LGPL-3.0) — каждый под своей лицензией. Ras4.Code не связан с opencode, Anthropic, OpenAI, Google или Margy.

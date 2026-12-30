@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "cat.narezany.margycode"
+    namespace = "com.ras4ek.ras4code"
     compileSdk = 35
 
     defaultConfig {
@@ -22,7 +22,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // signed afterwards by build.sh with keys/margycode.jks
+            // signed afterwards by build.sh with keys/ras4.p12
             signingConfig = null
         }
     }
