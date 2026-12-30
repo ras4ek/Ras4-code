@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.ServerSocket
@@ -33,6 +34,8 @@ class Engine(private val context: Context) {
 
     val running get() = process?.isAlive == true
     private val tmp get() = File(context.cacheDir, "tmp")
+    /** Environment (built-in config, Linux PATH, Claude paths) kept on disk for sticky restarts. */
+    private val envFile get() = File(context.filesDir, "engine-env.json")
 
     /** More environment for opencode and what it runs (Claude Code's paths). */
     var extraEnv: () -> Map<String, String> = { emptyMap() }
@@ -50,6 +53,17 @@ class Engine(private val context: Context) {
         "PATH" to (System.getenv("PATH") ?: "/system/bin"),
     )
 
+    private fun savedEnv(): Map<String, String> = runCatching {
+        val o = JSONObject(envFile.readText())
+        o.keys().asSequence().associateWith { o.optString(it) }
+    }.getOrDefault(emptyMap())
+
+    private fun saveEnv(env: Map<String, String>) = runCatching {
+        val o = JSONObject()
+        for ((k, v) in env) o.put(k, v)
+        envFile.writeText(o.toString())
+    }
+
     suspend fun start(): Unit = withContext(Dispatchers.IO) {
         if (running) return@withContext
         val bin = File(context.applicationInfo.nativeLibraryDir, "libopencode.so")
@@ -57,11 +71,14 @@ class Engine(private val context: Context) {
         port = ServerSocket(0).use { it.localPort }
         for (d in listOf(home, workspace, tmp, config)) d.mkdirs()
         beforeStart()
+        val supplied = runCatching { extraEnv() }.getOrDefault(emptyMap())
+        val extra = savedEnv() + supplied
+        if (supplied.isNotEmpty()) saveEnv(extra)
         val pb = ProcessBuilder(bin.absolutePath, "serve", "--hostname", "127.0.0.1", "--port", port.toString())
             .directory(workspace)
             .redirectErrorStream(true)
             .redirectOutput(log)
-        pb.environment().putAll(baseEnv() + extraEnv() + ("OPENCODE_PASSWORD" to password))
+        pb.environment().putAll(baseEnv() + extra + ("OPENCODE_PASSWORD" to password))
         process = pb.start()
         // Ready once it answers; a first start sets up its database and takes a few seconds.
         val deadline = System.currentTimeMillis() + 60_000

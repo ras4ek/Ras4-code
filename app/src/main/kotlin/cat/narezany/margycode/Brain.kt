@@ -42,7 +42,7 @@ import java.util.UUID
 /** Everything the screens show and do. The work itself is opencode's, running inside the app. */
 class Brain(app: Application) : AndroidViewModel(app) {
     private val ctx: Application get() = getApplication()
-    val engine = Engine(app)
+    val engine: Engine = (app as Ras4App).engine
     val api = Api(engine)
     val claude = ClaudeCode(app, engine)
     val margy = cat.narezany.margycode.data.Margy(app)
@@ -102,6 +102,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private val live = mutableStateListOf<Live>()
     private var refetchMessages: Job? = null
     private var refetchSessions: Job? = null
+    private var listenJob: Job? = null
 
     init {
         viewModelScope.launch { boot() }
@@ -220,31 +221,49 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun boot() {
-        engineError = null
+        engineError = if (engine.running) "" else null
         // the local server goes first: opencode is told its address when it starts
         localError = runCatching { local.start(prefs.localContext, 0) }.exceptionOrNull()?.message
-        try {
-            engine.start()
-        } catch (e: Exception) {
-            engineError = e.message ?: e.toString()
-            return
+        if (!engine.running) {
+            try {
+                engine.start()
+            } catch (e: Exception) {
+                engineError = e.message ?: e.toString()
+                return
+            }
         }
         engineError = ""
-        viewModelScope.launch { listen() }
+        EngineService.start(ctx)
         refreshAll()
+        resumeLast()
+        listenJob?.cancel()
+        listenJob = viewModelScope.launch { listen() }
         syncSoon(1000)
     }
 
+    /** After the app comes back, reopen the chat that was on screen so a running answer is visible again. */
+    private fun resumeLast() {
+        val last = prefs.lastSession
+        if (open == null && last.isNotBlank() && sessions.any { it.id == last }) openSession(last)
+    }
+
     fun restart() {
+        listenJob?.cancel()
         engine.stop()
         local.stop()
         viewModelScope.launch { boot() }
     }
 
     override fun onCleared() {
-        engine.stop()
-        local.stop()
-        EngineService.stop(ctx)
+        listenJob?.cancel()
+        if (busy.values.any { it }) {
+            // keep the engine and the foreground service alive so the running answer finishes with the screen off
+            EngineService.setBusy(ctx, true)
+        } else {
+            engine.stop()
+            local.stop()
+            EngineService.stop(ctx)
+        }
     }
 
     private suspend fun guard(block: suspend () -> Unit) {
@@ -329,7 +348,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** opencode's event stream: deltas go straight to the screen, anything lasting triggers a re-read. */
+    /** opencode's event stream: reconnects by itself after a drop, and restarts a dead engine. */
     private suspend fun listen() {
         while (true) {
             try {
@@ -340,10 +359,19 @@ class Brain(app: Application) : AndroidViewModel(app) {
             }
             delay(1000)
             if (!engine.running) {
-                engineError = tr("opencode остановился", "opencode stopped") + "\n" + engine.log.readText().takeLast(1200)
-                return
+                engineError = tr("Переподключаюсь к opencode…", "Reconnecting to opencode…")
+                val ok = runCatching { engine.start() }.isSuccess
+                if (!ok) {
+                    engineError = tr("opencode остановился", "opencode stopped") + "\n" + engine.log.readText().takeLast(1200)
+                    delay(3000)
+                    continue
+                }
+                engineError = ""
+                refreshAll()
+                resumeLast()
+            } else {
+                guard { loadSessions(); loadAsks() }
             }
-            guard { loadSessions() }
             soonMessages()
         }
     }
@@ -386,7 +414,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateService() {
-        if (busy.values.any { it }) EngineService.start(ctx) else EngineService.stop(ctx)
+        EngineService.setBusy(ctx, busy.values.any { it })
     }
 
     /** The open chat's messages with whatever is still streaming laid over them. */
@@ -469,6 +497,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun openSession(id: String?) {
         open = id
+        update { it.copy(lastSession = id.orEmpty()) }
         messages = emptyList()
         live.clear()
         if (id != null) viewModelScope.launch { guard { loadMessages(id); loadAsks() } }
@@ -500,6 +529,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                     id = api.post("/api/session", jsonOf("model" to ref(m), "agent" to agentFor(m),
                         "location" to jsonOf("directory" to dir.absolutePath))).getJSONObject("data").getString("id")
                     open = id
+                    update { it.copy(lastSession = id.orEmpty()) }
                     messages = emptyList()
                     live.clear()
                 } else if (session(id)?.model != m.ref || session(id)?.variant.orEmpty() != variantOf(m)) {
@@ -600,6 +630,29 @@ class Brain(app: Application) : AndroidViewModel(app) {
     suspend fun connectKey(integration: String, key: String) {
         api.post("/api/integration/${Api.enc(integration)}/connect/key", jsonOf("key" to key.trim()))
         loadProviders()
+    }
+
+    /** Writes an OpenAI- or Anthropic-compatible provider into opencode.json and reloads opencode. */
+    suspend fun saveCustomProvider(id: String, displayName: String, adapter: String, baseUrl: String, apiKey: String, modelsText: String) {
+        val clean = id.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
+        if (clean.isEmpty()) error(tr("Введите id провайдера (латиницей)", "Enter a provider id (letters and digits)"))
+        if (baseUrl.isBlank()) error(tr("Введите адрес API (base URL)", "Enter the API base URL"))
+        val c = readConfig()
+        val providers = c.optJSONObject("provider") ?: JSONObject().also { c.put("provider", it) }
+        val p = providers.optJSONObject(clean) ?: JSONObject()
+        p.put("name", displayName.trim().ifBlank { clean })
+        p.put("npm", adapter)
+        val options = p.optJSONObject("options") ?: JSONObject().also { p.put("options", it) }
+        options.put("baseURL", baseUrl.trim().trimEnd('/'))
+        if (apiKey.isNotBlank()) options.put("apiKey", apiKey.trim())
+        val models = p.optJSONObject("models") ?: JSONObject().also { p.put("models", it) }
+        for (line in modelsText.split('\n', ',')) {
+            val mid = line.trim()
+            if (mid.isEmpty()) continue
+            if (!models.has(mid)) models.put(mid, JSONObject().put("name", mid))
+        }
+        providers.put(clean, p)
+        saveConfig(c.toString(2))
     }
 
     suspend fun disconnect(integration: String) {

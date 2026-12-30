@@ -94,6 +94,7 @@ private fun Root(brain: Brain) {
             screen == "linux" -> LinuxScreen(brain, back)
             screen == "account" -> AccountScreen(brain, back)
             screen == "local" -> LocalScreen(brain, back)
+            screen == "custom" -> CustomProviderScreen(brain, back)
         }
     }
 }

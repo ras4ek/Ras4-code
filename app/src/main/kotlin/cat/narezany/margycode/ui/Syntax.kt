@@ -10,6 +10,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 
 private class Ink(val keyword: Color, val string: Color, val comment: Color, val number: Color, val call: Color, val punct: Color, val annotation: Color)
 

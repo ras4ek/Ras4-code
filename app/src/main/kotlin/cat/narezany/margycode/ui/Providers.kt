@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Login
@@ -127,6 +128,7 @@ fun Modifier.clickableRounded(onClick: () -> Unit) = clip(RoundedCornerShape(22.
 fun ProvidersScreen(brain: Brain, back: () -> Unit) {
     var query by remember { mutableStateOf("") }
     Page(tr("Провайдеры", "Providers"), back, actions = {
+        IconButton({ brain.screens.add("custom") }) { Icon(Icons.Outlined.Add, tr("Свой API-провайдер", "Custom API provider")) }
         IconButton({ brain.screens.add("config") }) { Icon(Icons.Outlined.Settings, "opencode.json") }
     }) { mod ->
         LazyColumn(mod.navigationBarsPadding().imePadding()) {
@@ -151,6 +153,23 @@ fun ProvidersScreen(brain: Brain, back: () -> Unit) {
                             Text(blurb(id).orEmpty(), style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                         }
+                    }
+                }
+            }
+
+            item(key = "custom") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+                        .clickableRounded { brain.screens.add("custom") },
+                ) {
+                    Column(Modifier.padding(18.dp)) {
+                        Text(tr("Свой API-провайдер", "Custom API provider"), style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold)
+                        Text(tr("OpenAI- или Anthropic-совместимый сервер, свой ключ и модели", "An OpenAI- or Anthropic-compatible server, your key and models"),
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp))
                     }
                 }
             }
@@ -191,8 +210,8 @@ fun ProvidersScreen(brain: Brain, back: () -> Unit) {
                 (q.isEmpty() || it.name.lowercase().contains(q) || it.id.contains(q)) }
             items(rest, key = { "a:" + it.id }) { p -> Line(brain, p) }
             item {
-                Text(tr("Свои провайдеры (LM Studio, Ollama, прокси) добавляются в opencode.json, как в opencode на компьютере: значок шестерёнки сверху.",
-                    "Your own providers (LM Studio, Ollama, proxies) go into opencode.json, as with opencode on a computer: the gear at the top."),
+                Text(tr("Свои провайдеры (LM Studio, Ollama, прокси) удобно добавить через «Свой API-провайдер»; opencode.json по-прежнему доступен шестерёнкой сверху.",
+                    "Your own providers (LM Studio, Ollama, proxies) are easy to add via Custom API provider; opencode.json is still available behind the gear at the top."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp))
             }
