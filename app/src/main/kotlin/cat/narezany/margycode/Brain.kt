@@ -28,6 +28,12 @@ import cat.narezany.margycode.engine.ClaudeCode
 import cat.narezany.margycode.engine.Engine
 import cat.narezany.margycode.engine.Linux
 import cat.narezany.margycode.engine.EngineService
+import cat.narezany.margycode.margyt.MargytLink
+import cat.narezany.margycode.margyt.MargytTools
+import cat.narezany.margycode.margyt.PluginBuilder
+import cat.narezany.margycode.phone.PhoneControl
+import cat.narezany.margycode.phone.PhoneService
+import cat.narezany.margycode.phone.PhoneTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,11 +56,21 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var margyMe by mutableStateOf<cat.narezany.margycode.data.MargyMe?>(null)
     val linux = Linux(app, engine)
     val local = cat.narezany.margycode.engine.Local(app)
+    val phoneTools = PhoneTools()
+    val pluginBuilder = PluginBuilder(app)
+    val margytLink = MargytLink(app)
+    val margytTools = MargytTools(app, engine, margytLink, pluginBuilder)
+    /** Whether the accessibility service is connected; refreshed when the app comes back. */
+    var phoneConnected by mutableStateOf(PhoneService.connected())
+        private set
+    var margytLinked by mutableStateOf(margytLink.linked)
+        private set
     /** What went wrong starting the models on the phone, if anything. */
     var localError by mutableStateOf<String?>(null)
         private set
 
     init {
+        (app as Ras4App).builtin.bind(this)
         engine.extraEnv = { claude.env() + linux.env(prefs.linux) + mapOf("OPENCODE_CONFIG_CONTENT" to builtIn()) }
         engine.beforeStart = {
             claude.writeResolv()
@@ -222,6 +238,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     private suspend fun boot() {
         engineError = if (engine.running) "" else null
+        withContext(Dispatchers.IO) { (ctx as? Ras4App)?.builtin?.start() }
         // the local server goes first: opencode is told its address when it starts
         localError = runCatching { local.start(prefs.localContext, 0) }.exceptionOrNull()?.message
         if (!engine.running) {
@@ -254,6 +271,56 @@ class Brain(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { boot() }
     }
 
+    /** Re-read the state of the accessibility service and the MargyT link after returning to the app. */
+    fun refreshRuntime() {
+        phoneConnected = PhoneService.connected()
+        margytLinked = margytLink.linked
+    }
+
+    fun setPhoneControl(on: Boolean) {
+        if (prefs.phoneControl == on) return
+        update { it.copy(phoneControl = on) }
+        if (!on) PhoneControl.revoke()
+        restart()
+    }
+
+    /** The person pressed "take control back" while the agent had the phone. */
+    fun revokePhoneControl() {
+        PhoneControl.revoke()
+        phoneConnected = PhoneService.connected()
+    }
+
+    /** Opens MargyT's DevLink pairing screen. */
+    fun margytPairIntent(): android.content.Intent =
+        android.content.Intent().setClassName("cat.narezany.margyt", "cat.narezany.margyt.DevLinkActivity")
+
+    fun onMargytPaired(resultCode: Int, data: android.content.Intent?) {
+        if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+            val port = data.getIntExtra("port", 0)
+            val token = data.getStringExtra("token").orEmpty()
+            if (port > 0 && token.isNotEmpty()) {
+                margytLink.pair(port, token)
+                margytLinked = true
+                restart()
+                return
+            }
+        }
+        margytPairFailed()
+    }
+
+    fun margytPairFailed() {
+        notice = tr(
+            "MargyT не подключился. Официальный MargyT принимает только подпись MargyCode, поэтому живое подключение с Ras4.Code не работает; плагины .mtp всё равно собираются на телефоне и ставятся вручную.",
+            "MargyT didn't pair. Official MargyT only accepts MargyCode's signature, so live pairing with Ras4.Code won't work; .mtp plugins are still built on the phone and installed by hand.",
+        )
+    }
+
+    fun disconnectMargyt() {
+        margytLink.clear()
+        margytLinked = false
+        restart()
+    }
+
     override fun onCleared() {
         listenJob?.cancel()
         if (busy.values.any { it }) {
@@ -263,6 +330,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
             engine.stop()
             local.stop()
             EngineService.stop(ctx)
+            (ctx as? Ras4App)?.builtin?.stop()
         }
     }
 
@@ -638,13 +706,13 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty()) error(tr("Введите id провайдера (латиницей)", "Enter a provider id (letters and digits)"))
         if (baseUrl.isBlank()) error(tr("Введите адрес API (base URL)", "Enter the API base URL"))
         val c = readConfig()
-        val providers = c.optJSONObject("provider") ?: JSONObject().also { c.put("provider", it) }
+        val providers = c.optJSONObject("providers") ?: JSONObject().also { c.put("providers", it) }
         val p = providers.optJSONObject(clean) ?: JSONObject()
         p.put("name", displayName.trim().ifBlank { clean })
-        p.put("npm", adapter)
-        val options = p.optJSONObject("options") ?: JSONObject().also { p.put("options", it) }
-        options.put("baseURL", baseUrl.trim().trimEnd('/'))
-        if (apiKey.isNotBlank()) options.put("apiKey", apiKey.trim())
+        p.put("package", adapter)
+        val settings = p.optJSONObject("settings") ?: JSONObject().also { p.put("settings", it) }
+        settings.put("baseURL", baseUrl.trim().trimEnd('/'))
+        if (apiKey.isNotBlank()) settings.put("apiKey", apiKey.trim())
         val models = p.optJSONObject("models") ?: JSONObject().also { p.put("models", it) }
         for (line in modelsText.split('\n', ',')) {
             val mid = line.trim()
@@ -747,13 +815,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
     suspend fun addMcp(name: String, server: JSONObject) {
         val c = readConfig()
         val mcp = c.optJSONObject("mcp") ?: JSONObject().also { c.put("mcp", it) }
-        mcp.put(name, server)
+        val servers = mcp.optJSONObject("servers") ?: JSONObject().also { mcp.put("servers", it) }
+        servers.put(name, server)
         saveConfig(c.toString(2))
     }
 
     suspend fun removeMcp(name: String) {
         val c = readConfig()
-        c.optJSONObject("mcp")?.remove(name)
+        c.optJSONObject("mcp")?.optJSONObject("servers")?.remove(name)
         saveConfig(c.toString(2))
     }
 
@@ -766,12 +835,16 @@ class Brain(app: Application) : AndroidViewModel(app) {
         promptFile.parentFile?.mkdirs()
         val base = ctx.assets.open("margycode.md").use { it.readBytes().toString(Charsets.UTF_8) }
         val extra = ctx.assets.open(if (linuxActive) "linux.md" else "android.md").use { it.readBytes().toString(Charsets.UTF_8) }
-        promptFile.writeText(base + "\n" + extra)
+        val phone = ctx.assets.open(if (prefs.phoneControl) "phone.md" else "phone_off.md").use { it.readBytes().toString(Charsets.UTF_8) }
+        val margyt = ctx.assets.open(if (margytLinked) "margyt.md" else "margyt_off.md").use { it.readBytes().toString(Charsets.UTF_8) }
+        promptFile.writeText(base + "\n" + extra + "\n" + phone + "\n" + margyt)
     }
 
     private fun builtIn(): String {
         val o = jsonOf("instructions" to JSONArray().put(promptFile.absolutePath))
         local.provider(prefs.localContext)?.let { o.put("providers", jsonOf(cat.narezany.margycode.engine.Local.PROVIDER to it)) }
+        val servers = (ctx as? Ras4App)?.builtin?.serversConfig()
+        if (servers != null && servers.length() > 0) o.put("mcp", jsonOf("servers" to servers))
         // A plain conversation without tools: opencode then sends ~600 tokens instead of ~6000, which on a
         // phone's processor is the difference between seconds and minutes before the first word.
         o.put("agents", jsonOf("chat" to jsonOf(

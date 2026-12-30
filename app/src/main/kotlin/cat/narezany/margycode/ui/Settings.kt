@@ -1,6 +1,10 @@
 package cat.narezany.margycode.ui
 
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +52,10 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
     LaunchedEffect(Unit) { rules = withContext(Dispatchers.IO) { brain.rulesFile.takeIf { it.exists() }?.readText().orEmpty() } }
     var wipe by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
+    val context = LocalContext.current
+    val pairLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        brain.onMargytPaired(res.resultCode, res.data)
+    }
     Page(tr("Настройки", "Settings"), back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
             Section(tr("Оформление", "Look"))
@@ -104,6 +113,49 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                         else -> tr("Установлен, выключен", "Installed, off")
                     }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+
+            Section(tr("Управление телефоном", "Control of the phone"))
+            Row(Modifier.fillMaxWidth().clickable { brain.setPhoneControl(!brain.prefs.phoneControl) }.padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tr("Разрешить агенту управлять телефоном", "Let the agent control the phone"))
+                    Text(
+                        when {
+                            !brain.prefs.phoneControl -> tr("Выключено: инструментов phone_* нет", "Off: no phone_* tools")
+                            !brain.phoneConnected -> tr("Включено, но служба специальных возможностей выключена", "On, but the accessibility service is off")
+                            else -> tr("Служба подключена: первый вызов спросит разрешение на 30 минут", "Service connected: the first call asks for 30 minutes")
+                        },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(brain.prefs.phoneControl, { brain.setPhoneControl(it) })
+            }
+            if (brain.prefs.phoneControl) {
+                Text(tr("Включите Ras4.Code в специальных возможностях. Если система не даёт: «О приложении» → три точки → «Разрешить ограниченные настройки».",
+                    "Turn on Ras4.Code in Accessibility. If the system won't allow it: App info → three dots → \"Allow restricted settings\"."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton({
+                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }) { Text(tr("Специальные возможности", "Accessibility")) }
+                    if (brain.phoneConnected) OutlinedButton({ brain.revokePhoneControl() }) { Text(tr("Забрать управление", "Take control back")) }
+                }
+            }
+
+            Section(tr("Плагины для MargyT", "Plugins for MargyT"))
+            Text(tr("Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись MargyCode, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
+                "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts MargyCode's signature, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (brain.margytLinked) tr("Подключён", "Connected") else tr("Не подключён", "Not connected"), style = MaterialTheme.typography.bodyMedium)
+                if (brain.margytLinked) OutlinedButton({ brain.disconnectMargyt() }) { Text(tr("Отключить", "Disconnect")) }
+                else OutlinedButton({
+                    runCatching { pairLauncher.launch(brain.margytPairIntent()) }
+                        .onFailure { brain.margytPairFailed() }
+                }) { Text(tr("Подключить MargyT", "Connect MargyT")) }
             }
 
             Section(tr("Данные", "Data"))

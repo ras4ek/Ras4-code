@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         brain.checkFiles()
+        brain.refreshRuntime()
     }
 
     override fun onNewIntent(intent: Intent) {
