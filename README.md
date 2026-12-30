@@ -1,3 +1,9 @@
+<div align="center">
+
+<img src="assets/banner.svg" alt="Ras4.Code" width="640">
+
+</div>
+
 # Ras4.Code
 
 **Ras4.Code** — Android-клиент для [opencode](https://opencode.ai) на телефоне. Это форк **MargyCode** (MIT, автор Narezany) с переработанным интерфейсом и функциями v0.2.
