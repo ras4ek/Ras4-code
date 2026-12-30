@@ -15,6 +15,8 @@ data class Prefs(
     val theme: String = "amoled",
     /** Last opened chat, restored on the next launch so a running answer is picked up where it was left. */
     val lastSession: String = "",
+    /** Control of the phone is switched on in settings; tools appear only while it is. */
+    val phoneControl: Boolean = false,
     val dynamic: Boolean = false,
     /** Where new chats work; empty means the app's own workspace. */
     val folder: String = "",
@@ -34,6 +36,7 @@ data class Prefs(
         "variants" to JSONObject(variants),
         "theme" to theme,
         "lastSession" to lastSession,
+        "phoneControl" to phoneControl,
         "dynamic" to dynamic,
         "folder" to folder,
         "linux" to linux,
@@ -54,6 +57,7 @@ data class Prefs(
                 variants = o.optJSONObject("variants")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } } ?: emptyMap(),
                 theme = o.str("theme") ?: "amoled",
                 lastSession = o.str("lastSession") ?: "",
+                phoneControl = o.optBoolean("phoneControl"),
                 dynamic = o.optBoolean("dynamic"),
                 folder = o.str("folder") ?: "",
                 linux = o.optBoolean("linux", true),
