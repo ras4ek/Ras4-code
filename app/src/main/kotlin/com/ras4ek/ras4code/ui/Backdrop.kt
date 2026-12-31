@@ -165,18 +165,22 @@ fun WallpaperBackdrop(path: String, effect: String, dark: Boolean, modifier: Mod
         val t = time
         val image = bitmap
         if (image == null) {
-            drawRect(Brush.verticalGradient(if (dark) listOf(Color(0xFF0B1020), Color(0xFF1E293B), Color(0xFF0B1020))
-                else listOf(Color(0xFFF8FAFC), Color(0xFFE2E8F0), Color(0xFFF8FAFC))))
-            return@Canvas
+            drawRect(
+                Brush.verticalGradient(
+                    if (dark) listOf(Color(0xFF0B1020), Color(0xFF1E293B), Color(0xFF0B1020))
+                    else listOf(Color(0xFFF8FAFC), Color(0xFFE2E8F0), Color(0xFFF8FAFC))
+                )
+            )
+        } else {
+            drawCustomWallpaper(image, t)
+            // Soft vignette keeps the chat readable on any picture.
+            drawRect(Brush.verticalGradient(listOf(
+                Color.Black.copy(alpha = if (dark) 0.20f else 0.03f),
+                if (dark) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f),
+                Color.Black.copy(alpha = if (dark) 0.34f else 0.05f),
+            )))
+            drawCustomEffect(effect, t, dark, data)
         }
-        drawCustomWallpaper(image, t)
-        // Soft vignette keeps the chat readable on any picture.
-        drawRect(Brush.verticalGradient(listOf(
-            Color.Black.copy(alpha = if (dark) 0.20f else 0.03f),
-            if (dark) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f),
-            Color.Black.copy(alpha = if (dark) 0.34f else 0.05f),
-        )))
-        drawCustomEffect(effect, t, dark, data)
     }
 }
 

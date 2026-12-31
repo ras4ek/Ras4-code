@@ -1,11 +1,16 @@
 package com.ras4ek.ras4code
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -16,6 +21,8 @@ import androidx.lifecycle.viewModelScope
 import com.ras4ek.ras4code.data.Ask
 import com.ras4ek.ras4code.data.ChatFile
 import com.ras4ek.ras4code.data.Integration
+import com.ras4ek.ras4code.data.Margy
+import com.ras4ek.ras4code.data.MargyMe
 import com.ras4ek.ras4code.data.Message
 import com.ras4ek.ras4code.data.Model
 import com.ras4ek.ras4code.data.Part
@@ -24,11 +31,14 @@ import com.ras4ek.ras4code.data.Session
 import com.ras4ek.ras4code.data.jsonOf
 import com.ras4ek.ras4code.data.objects
 import com.ras4ek.ras4code.data.str
+import com.ras4ek.ras4code.data.strings
 import com.ras4ek.ras4code.engine.Api
+import com.ras4ek.ras4code.engine.ApiError
 import com.ras4ek.ras4code.engine.ClaudeCode
 import com.ras4ek.ras4code.engine.Engine
-import com.ras4ek.ras4code.engine.Linux
 import com.ras4ek.ras4code.engine.EngineService
+import com.ras4ek.ras4code.engine.Linux
+import com.ras4ek.ras4code.engine.Local
 import com.ras4ek.ras4code.margyt.MargytLink
 import com.ras4ek.ras4code.margyt.MargytTools
 import com.ras4ek.ras4code.margyt.PluginBuilder
@@ -38,6 +48,7 @@ import com.ras4ek.ras4code.phone.PhoneTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -45,47 +56,49 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
-/** Everything the screens show and do. The work itself is opencode's, running inside the app. */
+/**
+ * Ras4.Code's brain: the one place that talks to opencode, keeps the phone-friendly state
+ * (chats, pins, drafts, unread marks, wallpapers) and connects the optional pieces around it.
+ */
 class Brain(app: Application) : AndroidViewModel(app) {
     private val ctx: Application get() = getApplication()
+
+    // ---- engines and side services ----
+
     val engine: Engine = (app as Ras4App).engine
     val api = Api(engine)
     val claude = ClaudeCode(app, engine)
-    val margy = com.ras4ek.ras4code.data.Margy(app)
-    /** The Margy Store profile, when signed in. */
-    var margyMe by mutableStateOf<com.ras4ek.ras4code.data.MargyMe?>(null)
+    val margy = Margy(app)
     val linux = Linux(app, engine)
-    val local = com.ras4ek.ras4code.engine.Local(app)
+    val local = Local(app)
     val phoneTools = PhoneTools()
     val pluginBuilder = PluginBuilder(app)
     val margytLink = MargytLink(app)
     val margytTools = MargytTools(app, engine, margytLink, pluginBuilder)
+
+    /** The Margy Store profile, when signed in. */
+    var margyMe by mutableStateOf<MargyMe?>(null)
+
     /** Whether the accessibility service is connected; refreshed when the app comes back. */
     var phoneConnected by mutableStateOf(PhoneService.connected())
         private set
     var margytLinked by mutableStateOf(margytLink.linked)
         private set
+
     /** What went wrong starting the models on the phone, if anything. */
     var localError by mutableStateOf<String?>(null)
         private set
 
-    init {
-        (app as Ras4App).builtin.bind(this)
-        engine.extraEnv = { claude.env() + linux.env(prefs.linux) + mapOf("OPENCODE_CONFIG_CONTENT" to builtIn()) }
-        engine.beforeStart = {
-            claude.writeResolv()
-            linux.writeResolv(claude.dns())
-            writePrompt()
-        }
-    }
+    val linuxActive: Boolean get() = prefs.linux && linux.installed
 
-    val linuxActive get() = prefs.linux && linux.installed
+    // ---- what the screens show ----
 
     /** null while starting, "" when ready, else what went wrong. */
     var engineError by mutableStateOf<String?>(null)
         private set
-    val ready get() = engineError == ""
+    val ready: Boolean get() = engineError == ""
 
     var prefs by mutableStateOf(Prefs.load(app))
         private set
@@ -101,141 +114,123 @@ class Brain(app: Application) : AndroidViewModel(app) {
     var messages by mutableStateOf<List<Message>>(emptyList())
         private set
     val busy = mutableStateMapOf<String, Boolean>()
+    /** Chats whose answer finished while the person was looking at another one. */
+    val unread = mutableStateListOf<String>()
     var asks by mutableStateOf<List<Ask>>(emptyList())
         private set
     var forms by mutableStateOf<List<JSONObject>>(emptyList())
         private set
+
     /** Errors from actions (sending, connecting), shown once. */
     var notice by mutableStateOf<String?>(null)
 
     val screens = mutableStateListOf<String>()
     var shared by mutableStateOf<Pair<String, List<String>>?>(null)
 
-    /**
-     * Text streamed for the answer being written, in the order it began. Text and reasoning
-     * are counted apart in opencode (each starts at ordinal 0), so a piece is known by all three.
-     */
-    private class Live(val message: String, val reasoning: Boolean, val ordinal: Int, val text: String)
-    private val live = mutableStateListOf<Live>()
-    private var refetchMessages: Job? = null
-    private var refetchSessions: Job? = null
-    private var listenJob: Job? = null
+    // ---- persistence helpers ----
+
+    private val prefsWrites = Channel<Prefs>(Channel.CONFLATED)
+
+    // Drafts: unsent words and attachments per chat, so a phone call or an app switch never eats them.
+    private data class SavedDraft(val text: String, val files: List<String>)
+    private val draftCache = HashMap<String, SavedDraft>()
+    private val draftFile get() = File(ctx.filesDir, "drafts.json")
+    private var draftWriteJob: Job? = null
+
+    // ---- streaming state ----
+
+    private data class StreamKey(val message: String, val reasoning: Boolean, val ordinal: Int)
+    private data class StreamPiece(val order: Int, val text: String)
+    private val live = mutableStateMapOf<StreamKey, StreamPiece>()
+    private var liveOrder = 0
+    private var messageReload: Job? = null
+    private var sessionReload: Job? = null
+    private var eventStreamJob: Job? = null
 
     init {
+        draftCache.putAll(readDrafts())
+        prefsWrites.trySend(prefs)
+
+        (app as Ras4App).builtin.bind(this)
+        engine.extraEnv = { claude.env() + linux.env(prefs.linux) + mapOf("OPENCODE_CONFIG_CONTENT" to builtIn()) }
+        engine.beforeStart = {
+            claude.writeResolv()
+            linux.writeResolv(claude.dns())
+            writePrompt()
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            for (snapshot in prefsWrites) runCatching { Prefs.save(ctx, snapshot) }
+        }
         viewModelScope.launch { boot() }
-        viewModelScope.launch { runCatching { margyMe = margy.me() }; syncSoon(1500) }
-    }
-
-    suspend fun margySignIn(google: Boolean, open: (String) -> Unit) {
-        margyMe = if (google) margy.google(open) else margy.telegram(open)
-        syncSoon(500)
-    }
-
-    suspend fun margyEdit(display: String? = null, nick: String? = null, bio: String? = null, dmOpen: Boolean? = null) {
-        margyMe = margy.edit(display, nick, bio, dmOpen)
-    }
-
-    suspend fun margyAvatar(uri: Uri) {
-        val bytes = withContext(Dispatchers.IO) { File(importPicture(uri) ?: error("?")).readBytes() }
-        margy.setAvatar(bytes, "image/jpeg")
-        margyMe = margy.me()
-    }
-
-    suspend fun margyUnlink(what: String) {
-        margy.unlink(what)
-        margyMe = margy.me()
-    }
-
-    // ---- chats on the Margy server ----
-
-    var syncing by mutableStateOf(false)
-        private set
-    var syncError by mutableStateOf<String?>(null)
-        private set
-    private var syncJob: Job? = null
-    private val syncFile get() = File(ctx.filesDir, "sync.json")
-
-    /** What each chat looked like at the last sync, here and on the server: chat id to (local, remote) update times. */
-    private fun syncState(): MutableMap<String, Pair<Long, Long>> = runCatching {
-        val o = JSONObject(syncFile.readText())
-        o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { it.getLong(0) to it.getLong(1) } }.toMutableMap()
-    }.getOrDefault(mutableMapOf())
-
-    private fun saveSync(state: Map<String, Pair<Long, Long>>) {
-        val o = JSONObject()
-        for ((k, v) in state) o.put(k, JSONArray().put(v.first).put(v.second))
-        syncFile.writeText(o.toString())
-    }
-
-    fun syncSoon(delayMs: Long = 4000) {
-        if (!prefs.sync || margyMe == null) return
-        syncJob?.cancel()
-        syncJob = viewModelScope.launch { delay(delayMs); syncNow() }
-    }
-
-    /**
-     * Two-way, by update times: what changed here goes up, what changed elsewhere comes down
-     * (opencode's own export and import), and a chat deleted on one side goes on the other.
-     */
-    suspend fun syncNow() {
-        if (!prefs.sync || margyMe == null || !ready || syncing) return
-        syncing = true
-        syncError = null
-        try {
-            loadSessions()
-            val state = syncState()
-            val remote = margy.chats().associateBy { it.id }
-            val local = sessions.toList().associateBy { it.id }
-            for ((id, s) in local) {
-                if (busy[id] == true) continue
-                val was = state[id]
-                val r = remote[id]
-                val changedHere = was == null || s.updated > was.first
-                val changedThere = r != null && (was == null || r.updated > was.second)
-                when {
-                    r == null && was != null -> { api.delete("/api/session/$id"); state.remove(id) }
-                    changedThere && (!changedHere || r!!.updated > s.updated) -> {
-                        val got = pull(id)
-                        if (got != null) state[id] = got to r!!.updated
-                    }
-                    changedHere -> {
-                        val data = api.get("/api/experimental/session/$id/export").getJSONObject("data")
-                        margy.putChat(id, s.title, s.updated, data.toString().toByteArray())
-                        state[id] = s.updated to s.updated
-                    }
-                }
-            }
-            for ((id, r) in remote) {
-                if (id in local) continue
-                if (id in state) { margy.deleteChat(id); state.remove(id); continue }
-                val got = pull(id)
-                if (got != null) state[id] = got to r.updated
-            }
-            saveSync(state)
-            loadSessions()
-            open?.let { loadMessages(it) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            syncError = e.message ?: e.toString()
-        } finally {
-            syncing = false
+        viewModelScope.launch {
+            runCatching { margyMe = margy.me() }
+            syncSoon(1500)
         }
     }
 
-    /** Brings one chat down from the server in place of the local one; returns its new local update time. */
-    private suspend fun pull(id: String): Long? {
-        val o = JSONObject(margy.getChat(id).toString(Charsets.UTF_8)).let { it.optJSONObject("data") ?: it }
-        runCatching { api.delete("/api/session/$id") }
-        val made = api.post("/api/experimental/session/import", jsonOf("info" to o.getJSONObject("info"),
-            "messages" to o.getJSONArray("messages"), "location" to jsonOf("directory" to folder().absolutePath)))
-        return made.optJSONObject("data")?.optJSONObject("time")?.optLong("updated")
+    // ---- drafts ----
+
+    private fun draftKey(id: String?) = id ?: "__new__"
+
+    fun draftText(id: String?): String = draftCache[draftKey(id)]?.text.orEmpty()
+
+    fun draftFiles(id: String?): List<String> = draftCache[draftKey(id)]?.files.orEmpty().filter { File(it).isFile }
+
+    fun saveDraft(id: String?, text: String, files: List<String>) {
+        val key = draftKey(id)
+        val cleanFiles = files.filter { it.isNotBlank() }.distinct()
+        val old = draftCache[key]
+        if (text.isBlank() && cleanFiles.isEmpty()) {
+            if (old == null) return
+            draftCache.remove(key)
+        } else {
+            if (old != null && old.text == text && old.files == cleanFiles) return
+            draftCache[key] = SavedDraft(text, cleanFiles)
+        }
+        scheduleDraftWrite()
     }
 
-    fun margySignOut() = viewModelScope.launch {
-        margy.signOut()
-        margyMe = null
+    fun clearDraft(id: String?) {
+        if (draftCache.remove(draftKey(id)) != null) scheduleDraftWrite()
     }
+
+    private fun scheduleDraftWrite() {
+        draftWriteJob?.cancel()
+        draftWriteJob = viewModelScope.launch {
+            delay(250)
+            val snapshot = draftsJson().toString()
+            withContext(Dispatchers.IO) { runCatching { draftFile.writeText(snapshot) } }
+        }
+    }
+
+    private fun draftsJson(): JSONObject {
+        val out = JSONObject()
+        for ((key, draft) in draftCache) {
+            out.put(key, jsonOf("text" to draft.text, "files" to JSONArray(draft.files)))
+        }
+        return out
+    }
+
+    private fun readDrafts(): Map<String, SavedDraft> {
+        val out = LinkedHashMap<String, SavedDraft>()
+        val raw = runCatching { if (draftFile.isFile) draftFile.readText() else "" }.getOrDefault("")
+        if (raw.isBlank()) return out
+        runCatching {
+            val root = JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                val text = obj.str("text").orEmpty()
+                val files = obj.optJSONArray("files").strings()
+                if (text.isNotBlank() || files.isNotEmpty()) out[key] = SavedDraft(text, files)
+            }
+        }
+        return out
+    }
+
+    // ---- lifecycle ----
 
     private suspend fun boot() {
         engineError = if (engine.running) "" else null
@@ -253,20 +248,20 @@ class Brain(app: Application) : AndroidViewModel(app) {
         engineError = ""
         EngineService.start(ctx)
         refreshAll()
-        resumeLast()
-        listenJob?.cancel()
-        listenJob = viewModelScope.launch { listen() }
+        restoreLastChat()
+        eventStreamJob?.cancel()
+        eventStreamJob = viewModelScope.launch { listen() }
         syncSoon(1000)
     }
 
     /** After the app comes back, reopen the chat that was on screen so a running answer is visible again. */
-    private fun resumeLast() {
+    private fun restoreLastChat() {
         val last = prefs.lastSession
         if (open == null && last.isNotBlank() && sessions.any { it.id == last }) openSession(last)
     }
 
     fun restart() {
-        listenJob?.cancel()
+        eventStreamJob?.cancel()
         engine.stop()
         local.stop()
         viewModelScope.launch { boot() }
@@ -292,11 +287,11 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opens MargyT's DevLink pairing screen. */
-    fun margytPairIntent(): android.content.Intent =
-        android.content.Intent().setClassName("cat.narezany.margyt", "cat.narezany.margyt.DevLinkActivity")
+    fun margytPairIntent(): Intent =
+        Intent().setClassName("cat.narezany.margyt", "cat.narezany.margyt.DevLinkActivity")
 
-    fun onMargytPaired(resultCode: Int, data: android.content.Intent?) {
-        if (resultCode == android.app.Activity.RESULT_OK && data != null) {
+    fun onMargytPaired(resultCode: Int, data: Intent?) {
+        if (resultCode == Activity.RESULT_OK && data != null) {
             val port = data.getIntExtra("port", 0)
             val token = data.getStringExtra("token").orEmpty()
             if (port > 0 && token.isNotEmpty()) {
@@ -323,7 +318,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        listenJob?.cancel()
+        eventStreamJob?.cancel()
+        draftWriteJob?.cancel()
+        if (draftCache.isNotEmpty()) runCatching { draftFile.writeText(draftsJson().toString()) }
         if (busy.values.any { it }) {
             // keep the engine and the foreground service alive so the running answer finishes with the screen off
             EngineService.setBusy(ctx, true)
@@ -333,7 +330,147 @@ class Brain(app: Application) : AndroidViewModel(app) {
             EngineService.stop(ctx)
             (ctx as? Ras4App)?.builtin?.stop()
         }
+        super.onCleared()
     }
+
+    // ---- Margy profile and chat sync ----
+
+    suspend fun margySignIn(google: Boolean, open: (String) -> Unit) {
+        margyMe = if (google) margy.google(open) else margy.telegram(open)
+        syncSoon(500)
+    }
+
+    suspend fun margyEdit(display: String? = null, nick: String? = null, bio: String? = null, dmOpen: Boolean? = null) {
+        margyMe = margy.edit(display, nick, bio, dmOpen)
+    }
+
+    suspend fun margyAvatar(uri: Uri) {
+        val path = importPicture(uri) ?: error(tr("Не удалось прочитать картинку", "Couldn't read the picture"))
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching { File(path).readBytes() }.getOrElse { error(tr("Не удалось прочитать картинку", "Couldn't read the picture")) }
+        }
+        withContext(Dispatchers.IO) { runCatching { File(path).parentFile?.deleteRecursively() } }
+        margy.setAvatar(bytes, "image/jpeg")
+        margyMe = margy.me()
+    }
+
+    suspend fun margyUnlink(what: String) {
+        margy.unlink(what)
+        margyMe = margy.me()
+    }
+
+    fun margySignOut() = viewModelScope.launch {
+        margy.signOut()
+        margyMe = null
+    }
+
+    var syncing by mutableStateOf(false)
+        private set
+    var syncError by mutableStateOf<String?>(null)
+        private set
+    private var syncJob: Job? = null
+    private val syncFile get() = File(ctx.filesDir, "sync.json")
+
+    /** What each chat looked like at the last sync, here and on the server: chat id to (local, remote) update times. */
+    private fun syncState(): MutableMap<String, Pair<Long, Long>> = runCatching {
+        val raw = JSONObject(syncFile.readText())
+        val out = LinkedHashMap<String, Pair<Long, Long>>()
+        val keys = raw.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val pair = raw.optJSONArray(key) ?: continue
+            if (pair.length() >= 2) out[key] = pair.getLong(0) to pair.getLong(1)
+        }
+        out
+    }.getOrDefault(LinkedHashMap<String, Pair<Long, Long>>())
+
+    private fun saveSyncState(state: Map<String, Pair<Long, Long>>) {
+        runCatching {
+            val out = JSONObject()
+            for ((key, pair) in state) out.put(key, JSONArray().put(pair.first).put(pair.second))
+            syncFile.writeText(out.toString())
+        }
+    }
+
+    fun syncSoon(delayMs: Long = 4000) {
+        if (!prefs.sync || margyMe == null) return
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            delay(delayMs)
+            syncNow()
+        }
+    }
+
+    /**
+     * Two-way, by update times: what changed here goes up, what changed elsewhere comes down
+     * (opencode's own export and import), and a chat deleted on one side goes on the other.
+     */
+    suspend fun syncNow() {
+        if (!prefs.sync || margyMe == null || !ready || syncing) return
+        syncing = true
+        syncError = null
+        try {
+            loadSessions()
+            val state = syncState()
+            val remote = margy.chats().associateBy { it.id }
+            val local = sessions.toList().associateBy { it.id }
+            for ((id, s) in local) {
+                if (busy[id] == true) continue
+                val was = state[id]
+                val r = remote[id]
+                val changedHere = was == null || s.updated > was.first
+                val changedThere = r != null && (was == null || r.updated > was.second)
+                when {
+                    r == null && was != null -> {
+                        api.delete("/api/session/$id")
+                        state.remove(id)
+                    }
+                    r != null && changedThere && (!changedHere || r.updated > s.updated) -> {
+                        val pulled = pull(id)
+                        if (pulled != null) state[id] = pulled to r.updated
+                    }
+                    changedHere -> {
+                        val data = api.get("/api/experimental/session/$id/export").getJSONObject("data")
+                        margy.putChat(id, s.title, s.updated, data.toString().toByteArray())
+                        state[id] = s.updated to s.updated
+                    }
+                }
+            }
+            for ((id, r) in remote) {
+                if (id in local) continue
+                if (id in state) {
+                    margy.deleteChat(id)
+                    state.remove(id)
+                    continue
+                }
+                val pulled = pull(id)
+                if (pulled != null) state[id] = pulled to r.updated
+            }
+            saveSyncState(state)
+            loadSessions()
+            open?.let { loadMessages(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            syncError = e.message ?: e.toString()
+        } finally {
+            syncing = false
+        }
+    }
+
+    /** Brings one chat down from the server in place of the local one; returns its new local update time. */
+    private suspend fun pull(id: String): Long? {
+        val o = JSONObject(margy.getChat(id).toString(Charsets.UTF_8)).let { it.optJSONObject("data") ?: it }
+        runCatching { api.delete("/api/session/$id") }
+        val made = api.post("/api/experimental/session/import", jsonOf(
+            "info" to o.getJSONObject("info"),
+            "messages" to o.getJSONArray("messages"),
+            "location" to jsonOf("directory" to folder().absolutePath),
+        ))
+        return made.optJSONObject("data")?.optJSONObject("time")?.optLong("updated")
+    }
+
+    // ---- loading opencode's state ----
 
     private suspend fun guard(block: suspend () -> Unit) {
         try {
@@ -364,9 +501,13 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val list = api.get("/api/session").optJSONArray("data").objects()
             .filter { it.str("parentID") == null }
             .map { Session.from(it) }
+            .sortedByDescending { it.updated }
         sessions.clear()
-        sessions.addAll(list.sortedByDescending { it.updated })
+        sessions.addAll(list)
+        val known = list.map { it.id }.toSet()
+        for (id in busy.keys.filter { it !in known }) busy.remove(id)
         for (s in list) busy[s.id] = s.busy
+        for (id in unread.filter { it !in known }) unread.remove(id)
         updateService()
     }
 
@@ -386,11 +527,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
             if (existing.isFile) return ChatFile(existing.absolutePath, sourceName, mime, existing.length())
         }
         val data = f.str("data") ?: return null
-        val safe = safeName(sourceName)
-        val out = File(ctx.cacheDir, "attachments/${message}_$index/$safe")
-        if (!out.exists()) runCatching {
+        val out = File(ctx.cacheDir, "attachments/$message/$index/${safeName(sourceName)}")
+        if (!out.isFile) runCatching {
             out.parentFile?.mkdirs()
-            out.writeBytes(android.util.Base64.decode(data, android.util.Base64.DEFAULT))
+            out.writeBytes(Base64.decode(data, Base64.DEFAULT))
         }
         return if (out.isFile) ChatFile(out.absolutePath, sourceName, mime, out.length()) else null
     }
@@ -403,24 +543,29 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }.getOrDefault(emptyList())
     }
 
-    private fun soonMessages(settled: Boolean = false) {
+    private fun reloadMessagesSoon(settled: Boolean = false) {
         val id = open ?: return
-        refetchMessages?.cancel()
-        refetchMessages = viewModelScope.launch {
-            delay(120)
+        messageReload?.cancel()
+        messageReload = viewModelScope.launch {
+            delay(140)
             guard { loadMessages(id) }
             // once a turn is over the stored messages hold everything that streamed
-            if (settled && busy[id] != true) live.clear()
+            if (settled && open == id && busy[id] != true) {
+                live.clear()
+                liveOrder = 0
+            }
         }
     }
 
-    private fun soonSessions() {
-        refetchSessions?.cancel()
-        refetchSessions = viewModelScope.launch {
+    private fun reloadSessionsSoon() {
+        sessionReload?.cancel()
+        sessionReload = viewModelScope.launch {
             delay(300)
             guard { loadSessions() }
         }
     }
+
+    // ---- opencode events ----
 
     /** opencode's event stream: reconnects by itself after a drop, and restarts a dead engine. */
     private suspend fun listen() {
@@ -434,19 +579,20 @@ class Brain(app: Application) : AndroidViewModel(app) {
             delay(1000)
             if (!engine.running) {
                 engineError = tr("Переподключаюсь к opencode…", "Reconnecting to opencode…")
-                val ok = runCatching { engine.start() }.isSuccess
-                if (!ok) {
+                val restarted = runCatching { engine.start() }.isSuccess
+                if (!restarted) {
                     engineError = tr("opencode остановился", "opencode stopped") + "\n" + engine.log.readText().takeLast(1200)
                     delay(3000)
                     continue
                 }
                 engineError = ""
                 refreshAll()
-                resumeLast()
+                restoreLastChat()
             } else {
-                guard { loadSessions(); loadAsks() }
+                guard { loadSessions() }
+                guard { loadAsks() }
             }
-            soonMessages()
+            reloadMessagesSoon()
         }
     }
 
@@ -457,25 +603,31 @@ class Brain(app: Application) : AndroidViewModel(app) {
         when {
             type == "session.text.delta" || type == "session.reasoning.delta" -> {
                 if (sid != open) return
-                val message = data.str("assistantMessageID") ?: return
-                val reasoning = type == "session.reasoning.delta"
-                val ordinal = data.optInt("ordinal")
-                val delta = data.str("delta") ?: ""
-                val at = live.indexOfFirst { it.message == message && it.reasoning == reasoning && it.ordinal == ordinal }
-                if (at < 0) live += Live(message, reasoning, ordinal, delta)
-                else live[at] = Live(message, reasoning, ordinal, live[at].text + delta)
+                val messageId = data.str("assistantMessageID") ?: return
+                val delta = data.str("delta") ?: return
+                val key = StreamKey(messageId, type == "session.reasoning.delta", data.optInt("ordinal"))
+                val old = live[key]
+                if (old == null) live[key] = StreamPiece(liveOrder++, delta)
+                else live[key] = old.copy(text = old.text + delta)
                 return
             }
-            type == "session.execution.started" && sid != null -> { busy[sid] = true; updateService() }
+            type == "session.execution.started" && sid != null -> {
+                busy[sid] = true
+                updateService()
+            }
             type.startsWith("session.execution.") && sid != null -> {
                 busy[sid] = false
+                if (sid != open && sid !in unread) unread.add(sid)
                 syncSoon()
                 updateService()
-                soonSessions()
-                if (sid == open) { soonMessages(settled = true); return }
+                reloadSessionsSoon()
+                if (sid == open) {
+                    reloadMessagesSoon(settled = true)
+                    return
+                }
             }
             type == "session.created" || type == "session.renamed" || type == "session.deleted" ||
-                type == "session.model.selected" -> soonSessions()
+                type == "session.model.selected" -> reloadSessionsSoon()
             type.startsWith("permission.") || type.startsWith("form.") || type.startsWith("session.form") -> {
                 viewModelScope.launch { guard { loadAsks() } }
             }
@@ -484,7 +636,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch { guard { loadProviders() } }
             }
         }
-        if (sid != null && sid == open && type.startsWith("session.")) soonMessages()
+        if (sid != null && sid == open && type.startsWith("session.")) reloadMessagesSoon()
     }
 
     private fun updateService() {
@@ -494,26 +646,39 @@ class Brain(app: Application) : AndroidViewModel(app) {
     /** The open chat's messages with whatever is still streaming laid over them. */
     fun shown(): List<Message> {
         if (live.isEmpty()) return messages
-        val byMessage = live.toList().groupBy { it.message }
-        fun part(l: Live): Part = if (l.reasoning) Part.Reasoning(l.text, 0) else Part.Text(l.text)
+        val byMessage = HashMap<String, MutableList<Pair<StreamKey, StreamPiece>>>()
+        for ((key, piece) in live) byMessage.getOrPut(key.message) { mutableListOf() }.add(key to piece)
+        fun part(key: StreamKey, text: String): Part =
+            if (key.reasoning) Part.Reasoning(text, 0) else Part.Text(text)
         val out = messages.map { m ->
             val pieces = byMessage[m.id] ?: return@map m
             val parts = m.parts.toMutableList()
-            for (l in pieces) {
+            for ((key, piece) in pieces.sortedBy { it.second.order }) {
                 // the ordinal-th stored part of the same kind, if opencode has kept it already
-                val same = parts.withIndex().filter { (_, p) -> if (l.reasoning) p is Part.Reasoning else p is Part.Text }
-                val stored = same.getOrNull(l.ordinal)
-                if (stored == null) parts += part(l)
-                else {
-                    val old = when (val p = stored.value) { is Part.Text -> p.text; is Part.Reasoning -> p.text; else -> "" }
-                    if (old.length < l.text.length) parts[stored.index] = part(l)
+                val matching = parts.withIndex().filter { (_, p) -> if (key.reasoning) p is Part.Reasoning else p is Part.Text }
+                val stored = matching.getOrNull(key.ordinal)
+                if (stored == null) {
+                    parts += part(key, piece.text)
+                } else {
+                    val oldText = when (val p = stored.value) {
+                        is Part.Text -> p.text
+                        is Part.Reasoning -> p.text
+                        else -> ""
+                    }
+                    if (oldText.length < piece.text.length) parts[stored.index] = part(key, piece.text)
                 }
             }
-            Message(m.id, m.role, parts = parts, model = m.model, error = m.error, tokensIn = m.tokensIn,
-                tokensOut = m.tokensOut, done = m.done)
+            Message(
+                m.id, m.role, text = m.text, files = m.files, parts = parts, model = m.model,
+                error = m.error, outcome = m.outcome, tokensIn = m.tokensIn, tokensOut = m.tokensOut, done = m.done,
+            )
         }.toMutableList()
         for ((id, pieces) in byMessage) if (out.none { it.id == id }) {
-            out += Message(id, "assistant", parts = pieces.map { part(it) }, done = false)
+            out += Message(
+                id, "assistant",
+                parts = pieces.sortedBy { it.second.order }.map { part(it.first, it.second.text) },
+                done = false,
+            )
         }
         return out
     }
@@ -522,7 +687,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun model(ref: String?) = models.firstOrNull { it.ref == ref }
 
-    fun providerName(id: String) = if (id == com.ras4ek.ras4code.engine.Local.PROVIDER) tr("На телефоне", "On the phone")
+    fun providerName(id: String) = if (id == Local.PROVIDER) tr("На телефоне", "On the phone")
         else integrations.firstOrNull { it.id == id }?.name ?: id
 
     fun session(id: String? = open) = sessions.firstOrNull { it.id == id }
@@ -532,26 +697,31 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun variantOf(m: Model) = prefs.variants[m.ref]?.takeIf { it in m.variants } ?: ""
 
     fun update(change: (Prefs) -> Prefs) {
-        prefs = change(prefs)
-        val now = prefs
-        viewModelScope.launch(Dispatchers.IO) { Prefs.save(ctx, now) }
+        val next = change(prefs)
+        if (next == prefs) return
+        prefs = next
+        prefsWrites.trySend(next)
     }
 
-    private fun ref(m: Model) = jsonOf("id" to m.id, "providerID" to m.provider, "variant" to variantOf(m).ifEmpty { null })
+    private fun modelRef(m: Model) = jsonOf(
+        "id" to m.id,
+        "providerID" to m.provider,
+        "variant" to variantOf(m).ifEmpty { null },
+    )
 
     fun pick(m: Model) {
         update { it.copy(model = m.ref, recent = (listOf(m.ref) + it.recent.filter { r -> r != m.ref }).take(8)) }
         val id = open ?: return
-        viewModelScope.launch { guard { api.post("/api/session/$id/model", jsonOf("model" to ref(m))); loadSessions() } }
+        viewModelScope.launch { guard { api.post("/api/session/$id/model", jsonOf("model" to modelRef(m))); loadSessions() } }
     }
 
     fun setVariant(m: Model, v: String) {
         update { it.copy(variants = if (v.isEmpty()) it.variants - m.ref else it.variants + (m.ref to v)) }
         val id = open ?: return
-        if (session()?.model == m.ref) viewModelScope.launch { guard { api.post("/api/session/$id/model", jsonOf("model" to ref(m))) } }
+        if (session()?.model == m.ref) viewModelScope.launch { guard { api.post("/api/session/$id/model", jsonOf("model" to modelRef(m))) } }
     }
 
-    fun isLocal(m: Model) = m.provider == com.ras4ek.ras4code.engine.Local.PROVIDER
+    fun isLocal(m: Model) = m.provider == Local.PROVIDER
 
     /** opencode's own agent with tools, or the plain chat for models on the phone unless asked otherwise. */
     fun agentFor(m: Model) = if (isLocal(m) && !prefs.localTools) "chat" else "build"
@@ -571,10 +741,19 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun openSession(id: String?) {
         open = id
+        if (id != null) unread.remove(id)
         update { it.copy(lastSession = id.orEmpty()) }
         messages = emptyList()
         live.clear()
-        if (id != null) viewModelScope.launch { guard { loadMessages(id); loadAsks() } }
+        liveOrder = 0
+        if (id != null) {
+            viewModelScope.launch {
+                guard { loadMessages(id) }
+                guard { loadAsks() }
+            }
+        } else {
+            viewModelScope.launch { guard { loadAsks() } }
+        }
     }
 
     fun rename(s: Session, title: String) = viewModelScope.launch {
@@ -589,9 +768,11 @@ class Brain(app: Application) : AndroidViewModel(app) {
         guard {
             api.delete("/api/session/${s.id}")
             if (s.id in prefs.pinned) update { it.copy(pinned = it.pinned - s.id) }
+            clearDraft(s.id)
+            unread.remove(s.id)
             if (prefs.sync && margyMe != null) runCatching {
                 margy.deleteChat(s.id)
-                saveSync(syncState().also { it.remove(s.id) })
+                saveSyncState(syncState().also { it.remove(s.id) })
             }
             if (open == s.id) openSession(null)
             loadSessions()
@@ -602,21 +783,29 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val m = currentModel() ?: return
         viewModelScope.launch {
             guard {
-                var id = open
-                if (id == null) {
-                    val dir = folder()
-                    id = api.post("/api/session", jsonOf("model" to ref(m), "agent" to agentFor(m),
-                        "location" to jsonOf("directory" to dir.absolutePath))).getJSONObject("data").getString("id")
-                    open = id
-                    update { it.copy(lastSession = id.orEmpty()) }
+                var active = open
+                if (active == null) {
+                    val created = api.post("/api/session", jsonOf(
+                        "model" to modelRef(m),
+                        "agent" to agentFor(m),
+                        "location" to jsonOf("directory" to folder().absolutePath),
+                    )).getJSONObject("data").getString("id")
+                    open = created
+                    unread.remove(created)
+                    update { it.copy(lastSession = created) }
                     messages = emptyList()
                     live.clear()
-                } else if (session(id)?.model != m.ref || session(id)?.variant.orEmpty() != variantOf(m)) {
-                    api.post("/api/session/$id/model", jsonOf("model" to ref(m)))
+                    liveOrder = 0
+                    active = created
+                } else {
+                    if (session(active)?.model != m.ref || session(active)?.variant.orEmpty() != variantOf(m)) {
+                        api.post("/api/session/$active/model", jsonOf("model" to modelRef(m)))
+                    }
+                    if (session(active)?.agent != null && session(active)?.agent != agentFor(m)) {
+                        runCatching { api.post("/api/session/$active/agent", jsonOf("agent" to agentFor(m))) }
+                    }
                 }
-                if (session(id)?.agent != null && session(id)?.agent != agentFor(m)) {
-                    runCatching { api.post("/api/session/$id/agent", jsonOf("agent" to agentFor(m))) }
-                }
+                val id = active ?: return@guard
                 prompt(id, text, files)
                 loadSessions()
                 loadMessages(id)
@@ -628,7 +817,13 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val list = JSONArray()
         for (p in files) list.put(jsonOf("uri" to "file://$p", "name" to File(p).name))
         busy[id] = true
-        api.post("/api/session/$id/prompt", jsonOf("text" to text.trim(), "files" to list.takeIf { it.length() > 0 }))
+        try {
+            api.post("/api/session/$id/prompt", jsonOf("text" to text.trim(), "files" to list.takeIf { it.length() > 0 }))
+        } catch (e: Exception) {
+            busy[id] = false
+            updateService()
+            throw e
+        }
     }
 
     fun stop() {
@@ -644,6 +839,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 api.post("/api/session/$id/revert/stage", jsonOf("messageID" to user.id))
                 api.post("/api/session/$id/revert/commit")
                 live.clear()
+                liveOrder = 0
                 prompt(id, text, user.files.map { it.path }.filter { File(it).isFile })
                 loadMessages(id)
             }
@@ -681,22 +877,27 @@ class Brain(app: Application) : AndroidViewModel(app) {
     suspend fun exportSession(id: String, to: Uri) {
         val data = api.get("/api/experimental/session/$id/export").getJSONObject("data")
         withContext(Dispatchers.IO) {
-            ctx.contentResolver.openOutputStream(to, "wt")!!.use { it.write(data.toString(1).toByteArray()) }
+            ctx.contentResolver.openOutputStream(to, "wt")?.use { it.write(data.toString(1).toByteArray()) }
+                ?: error(tr("Не удалось открыть файл для записи", "Couldn't open the file for writing"))
         }
     }
 
     fun importSession(from: Uri) = viewModelScope.launch {
         guard {
             val text = withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(from)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                ctx.contentResolver.openInputStream(from)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                    ?: error(tr("Не удалось открыть файл", "Couldn't open the file"))
             }
             val o = JSONObject(text).let { it.optJSONObject("data") ?: it }
             if (!o.has("info") || !o.has("messages")) error(tr("Это не выгрузка диалога opencode", "This isn't an opencode chat export"))
-            val body = jsonOf("info" to o.getJSONObject("info"), "messages" to o.getJSONArray("messages"),
-                "location" to jsonOf("directory" to folder().absolutePath))
+            val body = jsonOf(
+                "info" to o.getJSONObject("info"),
+                "messages" to o.getJSONArray("messages"),
+                "location" to jsonOf("directory" to folder().absolutePath),
+            )
             val made = try {
                 api.post("/api/experimental/session/import", body)
-            } catch (e: com.ras4ek.ras4code.engine.ApiError) {
+            } catch (e: ApiError) {
                 if (e.code == 409) error(tr("Этот диалог уже есть в приложении", "This chat is already in the app")) else throw e
             }
             loadSessions()
@@ -773,34 +974,49 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     suspend fun mcpServers(): List<JSONObject> = api.get("/api/mcp").optJSONArray("data").objects()
 
+    private fun slug(raw: String) = raw.lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-', '.').ifBlank { "skill" }
+
     /** A skill from a file: a SKILL.md alone, or a zip with one (and its scripts and references). */
     suspend fun installSkill(uri: Uri, name: String) {
         withContext(Dispatchers.IO) {
-            val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            if (name.endsWith(".zip", true) || (bytes.size > 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte())) {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error(tr("Не удалось открыть файл", "Couldn't open the file"))
+            val isZip = name.endsWith(".zip", true) ||
+                (bytes.size > 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
+            if (isZip) {
                 val entries = mutableListOf<Pair<String, ByteArray>>()
-                java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+                ZipInputStream(bytes.inputStream()).use { zip ->
                     while (true) {
-                        val e = z.nextEntry ?: break
-                        if (!e.isDirectory && !e.name.contains("..")) entries += e.name to z.readBytes()
+                        val entry = zip.nextEntry ?: break
+                        val path = entry.name.replace('\\', '/')
+                        if (!entry.isDirectory && !path.startsWith("/") && ".." !in path.split('/')) {
+                            entries += path to zip.readBytes()
+                        }
                     }
                 }
-                val skill = entries.map { it.first }.filter { it.substringAfterLast('/') == "SKILL.md" }.minByOrNull { it.count { c -> c == '/' } }
+                val manifest = entries.map { it.first }
+                    .filter { it.substringAfterLast('/') == "SKILL.md" }
+                    .minByOrNull { it.count { c -> c == '/' } }
                     ?: error(tr("В архиве нет SKILL.md", "There's no SKILL.md in the archive"))
-                val root = skill.substringBeforeLast('/', "")
-                val folder = File(skillsDir, root.substringAfterLast('/').ifEmpty { name.substringBeforeLast('.') })
+                val root = manifest.substringBeforeLast('/', "")
+                val folderName = root.substringAfterLast('/').ifEmpty { name.substringBeforeLast('.').ifEmpty { "skill" } }
+                val folder = File(skillsDir, slug(folderName))
                 folder.deleteRecursively()
+                folder.mkdirs()
                 for ((path, data) in entries) {
                     if (root.isNotEmpty() && !path.startsWith("$root/")) continue
-                    val out = File(folder, path.removePrefix(if (root.isEmpty()) "" else "$root/"))
+                    val relative = if (root.isEmpty()) path else path.removePrefix("$root/")
+                    if (relative.isEmpty()) continue
+                    val out = File(folder, relative)
+                    if (!out.absolutePath.startsWith(folder.absolutePath + File.separator)) continue
                     out.parentFile?.mkdirs()
                     out.writeBytes(data)
                 }
             } else {
                 val text = bytes.toString(Charsets.UTF_8)
                 val title = Regex("(?m)^name:\\s*[\"']?([^\"'\\n]+)").find(text)?.groupValues?.get(1)?.trim()
-                    ?: name.substringBeforeLast('.').takeIf { it != "SKILL" } ?: "skill"
-                val folder = File(skillsDir, title.lowercase().replace(Regex("[^a-z0-9._-]+"), "-"))
+                    ?: name.substringBeforeLast('.').takeIf { it != "SKILL" && it.isNotBlank() } ?: "skill"
+                val folder = File(skillsDir, slug(title))
                 folder.mkdirs()
                 File(folder, "SKILL.md").writeText(text)
             }
@@ -844,16 +1060,18 @@ class Brain(app: Application) : AndroidViewModel(app) {
     /** What the model is told about Ras4.Code, kept apart from the person's own AGENTS.md. */
     private fun writePrompt() {
         promptFile.parentFile?.mkdirs()
-        val base = ctx.assets.open("ras4code.md").use { it.readBytes().toString(Charsets.UTF_8) }
-        val extra = ctx.assets.open(if (linuxActive) "linux.md" else "android.md").use { it.readBytes().toString(Charsets.UTF_8) }
-        val phone = ctx.assets.open(if (prefs.phoneControl) "phone.md" else "phone_off.md").use { it.readBytes().toString(Charsets.UTF_8) }
-        val margyt = ctx.assets.open(if (margytLinked) "margyt.md" else "margyt_off.md").use { it.readBytes().toString(Charsets.UTF_8) }
-        promptFile.writeText(base + "\n" + extra + "\n" + phone + "\n" + margyt)
+        fun asset(name: String) = ctx.assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) }
+        promptFile.writeText(
+            asset("ras4code.md") + "\n" +
+                asset(if (linuxActive) "linux.md" else "android.md") + "\n" +
+                asset(if (prefs.phoneControl) "phone.md" else "phone_off.md") + "\n" +
+                asset(if (margytLinked) "margyt.md" else "margyt_off.md"),
+        )
     }
 
     private fun builtIn(): String {
         val o = jsonOf("instructions" to JSONArray().put(promptFile.absolutePath))
-        local.provider(prefs.localContext)?.let { o.put("providers", jsonOf(com.ras4ek.ras4code.engine.Local.PROVIDER to it)) }
+        local.provider(prefs.localContext)?.let { o.put("providers", jsonOf(Local.PROVIDER to it)) }
         val servers = (ctx as? Ras4App)?.builtin?.serversConfig()
         if (servers != null && servers.length() > 0) o.put("mcp", jsonOf("servers" to servers))
         // A plain conversation without tools: opencode then sends ~600 tokens instead of ~6000, which on a
@@ -869,7 +1087,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     // ---- folders ----
 
     /** The phone's shared storage, where the person's own files are. */
-    val phone: File get() = android.os.Environment.getExternalStorageDirectory()
+    val phone: File get() = Environment.getExternalStorageDirectory()
 
     /** Whether the app may reach every file; re-read when the person comes back from the system settings. */
     var filesGranted by mutableStateOf(allFiles())
@@ -877,12 +1095,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun checkFiles() { filesGranted = allFiles() }
 
-    private fun allFiles() = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()
+    private fun allFiles() = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
 
     /** Where a new chat works: the chosen folder when the app may reach it, else its own workspace. */
     fun folder(): File {
-        val f = prefs.folder.takeIf { it.isNotBlank() }?.let { File(it) }
-        return if (f != null && filesGranted && (f.isDirectory || f.mkdirs())) f else engine.workspace
+        val chosen = prefs.folder.takeIf { it.isNotBlank() }?.let { File(it) }
+        return if (chosen != null && filesGranted && (chosen.isDirectory || chosen.mkdirs())) chosen else engine.workspace
     }
 
     fun folderLabel(path: String?): String = when {
@@ -899,12 +1117,18 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveConfig(text: String) {
         if (text.isNotBlank()) JSONObject(text.lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n"))
-        withContext(Dispatchers.IO) { engine.config.mkdirs(); configFile.writeText(text) }
+        withContext(Dispatchers.IO) {
+            engine.config.mkdirs()
+            configFile.writeText(text)
+        }
         reload()
     }
 
     suspend fun saveRules(text: String) {
-        withContext(Dispatchers.IO) { engine.config.mkdirs(); rulesFile.writeText(text) }
+        withContext(Dispatchers.IO) {
+            engine.config.mkdirs()
+            rulesFile.writeText(text)
+        }
         reload()
     }
 
@@ -916,7 +1140,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     // ---- attached files ----
 
     private fun displayName(uri: Uri): String? = runCatching {
-        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')
@@ -927,27 +1151,48 @@ class Brain(app: Application) : AndroidViewModel(app) {
         return cleaned.ifBlank { "file" }.take(120)
     }
 
+    /** Decodes a picture downscaled to [maxSide] so photos from a modern camera don't blow up RAM. */
+    private fun decodeScaled(uri: Uri, maxSide: Int): Bitmap? {
+        val decoded = runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { decoder, info, _ ->
+                val side = maxOf(info.size.width, info.size.height)
+                if (side > maxSide && side > 0) {
+                    val k = maxSide.toFloat() / side
+                    decoder.setTargetSize(
+                        (info.size.width * k).toInt().coerceAtLeast(1),
+                        (info.size.height * k).toInt().coerceAtLeast(1),
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }.getOrNull()
+        if (decoded != null) return decoded
+        return runCatching {
+            val raw = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+            val side = maxOf(raw.width, raw.height)
+            if (side > maxSide && side > 0) {
+                val scaled = Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * maxSide / side).coerceAtLeast(1),
+                    (raw.height * maxSide / side).coerceAtLeast(1),
+                    true,
+                )
+                if (scaled !== raw) raw.recycle()
+                scaled
+            } else raw
+        }.getOrNull()
+    }
+
     /** Copies a picture into the app, downscaled to what models look at anyway, keeping a readable file name. */
     suspend fun importPicture(uri: Uri): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val bitmap = if (Build.VERSION.SDK_INT >= 28) {
-                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
-                    val side = maxOf(info.size.width, info.size.height)
-                    if (side > 1568) {
-                        val k = 1568f / side
-                        d.setTargetSize((info.size.width * k).toInt(), (info.size.height * k).toInt())
-                    }
-                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-            } else {
-                val raw = ctx.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
-                val side = maxOf(raw.width, raw.height)
-                if (side > 1568) Bitmap.createScaledBitmap(raw, raw.width * 1568 / side, raw.height * 1568 / side, true) else raw
-            }
-            val base = displayName(uri)?.substringBeforeLast('.')?.let { safeName(it) }?.takeIf { it.isNotBlank() && it != "file" } ?: "image"
+            val bitmap = decodeScaled(uri, 1568) ?: error("decode failed")
+            val base = displayName(uri)?.substringBeforeLast('.')?.let { safeName(it) }
+                ?.takeIf { it.isNotBlank() && it != "file" } ?: "image"
             val dir = File(ctx.filesDir, "chat_uploads/${UUID.randomUUID()}").apply { mkdirs() }
             val out = File(dir, "$base.jpg")
             out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            bitmap.recycle()
             out.absolutePath
         }.getOrNull()
     }
@@ -960,14 +1205,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     suspend fun setWallpaper(uri: Uri) {
         val saved = withContext(Dispatchers.IO) {
             runCatching {
-                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
-                    val side = maxOf(info.size.width, info.size.height)
-                    if (side > 1600) {
-                        val k = 1600f / side
-                        d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
-                    }
-                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
+                val bitmap = decodeScaled(uri, 1600) ?: error("decode failed")
                 val dir = wallpaperDir.apply { mkdirs() }
                 val out = File(dir, "wall-${System.currentTimeMillis()}.jpg")
                 out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
@@ -981,9 +1219,15 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
         val old = prefs.wallpaper
         update { it.copy(wallpaper = saved) }
+        deleteOwnWallpaper(old, keep = saved)
+    }
+
+    private suspend fun deleteOwnWallpaper(path: String, keep: String? = null) {
+        if (path.isBlank() || path == keep) return
         withContext(Dispatchers.IO) {
             runCatching {
-                if (old.isNotBlank() && old != saved && File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete()
+                val file = File(path)
+                if (file.parentFile?.absolutePath == wallpaperDir.absolutePath) file.delete()
             }
         }
     }
@@ -992,18 +1236,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun clearWallpaper() {
         val old = prefs.wallpaper
         update { it.copy(wallpaper = "") }
-        if (old.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
-            runCatching { if (File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete() }
-        }
+        if (old.isNotBlank()) viewModelScope.launch { deleteOwnWallpaper(old) }
     }
 
     /** Picks a built-in live background; a custom gallery picture is turned off so the choice is visible. */
     fun setBackground(kind: String) {
         val old = prefs.wallpaper
         update { it.copy(background = kind, wallpaper = "") }
-        if (old.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
-            runCatching { if (File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete() }
-        }
+        if (old.isNotBlank()) viewModelScope.launch { deleteOwnWallpaper(old) }
     }
 
     /** Copies any file the person picked into the app (opencode attachments are limited to 20 MB). */
@@ -1011,9 +1251,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val original = displayName(uri)?.let { safeName(it) } ?: "file-${System.currentTimeMillis()}"
         val dir = File(ctx.filesDir, "chat_uploads/${UUID.randomUUID()}").apply { mkdirs() }
         val out = File(dir, original)
+        val limit = 20L * 1024 * 1024
         try {
-            val limit = 20L * 1024 * 1024
-            val input = ctx.contentResolver.openInputStream(uri) ?: error(tr("Не удалось открыть файл", "Couldn't open the file"))
+            val input = ctx.contentResolver.openInputStream(uri)
+                ?: error(tr("Не удалось открыть файл", "Couldn't open the file"))
             var tooBig = false
             input.use { ins ->
                 out.outputStream().use { outs ->
@@ -1023,24 +1264,36 @@ class Brain(app: Application) : AndroidViewModel(app) {
                         val n = ins.read(buf)
                         if (n < 0) break
                         total += n
-                        if (total > limit) { tooBig = true; break }
+                        if (total > limit) {
+                            tooBig = true
+                            break
+                        }
                         outs.write(buf, 0, n)
                     }
                 }
             }
             if (tooBig) {
-                out.parentFile?.deleteRecursively()
+                dir.deleteRecursively()
                 withContext(Dispatchers.Main) {
-                    notice = tr("Файл больше 20 МБ: opencode не принимает такие вложения.",
-                        "The file is over 20 MB: opencode doesn't accept attachments that big.")
+                    notice = tr(
+                        "Файл больше 20 МБ: opencode не принимает такие вложения.",
+                        "The file is over 20 MB: opencode doesn't accept attachments that big.",
+                    )
                 }
                 null
-            } else out.absolutePath
-        } catch (e: Throwable) {
-            out.parentFile?.deleteRecursively()
+            } else {
+                out.absolutePath
+            }
+        } catch (e: CancellationException) {
+            dir.deleteRecursively()
+            throw e
+        } catch (e: Exception) {
+            dir.deleteRecursively()
             withContext(Dispatchers.Main) {
-                notice = tr("Не получилось прикрепить файл: ${e.message ?: "ошибка"}",
-                    "Couldn't attach the file: ${e.message ?: "error"}")
+                notice = tr(
+                    "Не получилось прикрепить файл: ${e.message ?: "ошибка"}",
+                    "Couldn't attach the file: ${e.message ?: "error"}",
+                )
             }
             null
         }

@@ -140,8 +140,12 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     val model = brain.currentModel()
     val running = id != null && brain.busy[id] == true
     var picker by remember { mutableStateOf(false) }
-    var text by remember(id) { mutableStateOf("") }
-    val attachments = remember(id) { mutableStateListOf<String>() }
+    var text by remember(id) { mutableStateOf(brain.draftText(id)) }
+    val attachments = remember(id) {
+        mutableStateListOf<String>().apply {
+            addAll(brain.draftFiles(id).filter { File(it).isFile })
+        }
+    }
     var importing by remember(id) { mutableIntStateOf(0) }
     var viewing by remember { mutableStateOf<ChatFile?>(null) }
     var editing by remember(id) { mutableStateOf<Message?>(null) }
@@ -153,10 +157,14 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     LaunchedEffect(brain.shared) {
         val s = brain.shared ?: return@LaunchedEffect
         text = s.first
+        attachments.clear()
         attachments.addAll(s.second)
         brain.shared = null
     }
     LaunchedEffect(id) { if (id != null) list.scrollToItem(0) }
+    LaunchedEffect(id, text, attachments.toList(), editing) {
+        if (editing == null) brain.saveDraft(id, text, attachments.toList())
+    }
 
     fun addUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -252,7 +260,12 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
             attachments = attachments,
             importing = importing,
             editing = editing,
-            cancelEdit = { editing = null; text = ""; attachments.clear() },
+            cancelEdit = {
+                editing = null
+                text = brain.draftText(id)
+                attachments.clear()
+                attachments.addAll(brain.draftFiles(id).filter { File(it).isFile })
+            },
             running = running,
             onPickPictures = { addUris(it) },
             onPickFiles = { addUris(it) },
@@ -260,6 +273,7 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
             send = {
                 val e = editing
                 if (e != null) brain.resend(e, text) else brain.send(text, attachments.toList())
+                brain.clearDraft(id)
                 text = ""
                 attachments.clear()
                 editing = null

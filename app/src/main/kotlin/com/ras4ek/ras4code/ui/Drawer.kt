@@ -129,6 +129,9 @@ private fun ChatRow(
                 if (brain.busy[chat.id] == true) {
                     Spacer(Modifier.width(8.dp))
                     Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.size(8.dp)) {}
+                } else if (chat.id in brain.unread) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.size(9.dp)) {}
                 }
             }
         }
