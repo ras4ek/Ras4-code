@@ -362,21 +362,10 @@ class PhoneService : AccessibilityService() {
     fun open(target: String, label: String = target): String {
         val intent = launchIntent(target) ?: return "There's no such app, or it can't be opened."
         if (runCatching { startActivity(intent) }.isSuccess) {
-            return if (target == TIKTOK) "TikTok is in front." else "Opened $label."
+            return "Opened $label."
         }
         notifyToOpen(intent, label)
         return "Android didn't let this open $label from the background, so the person has a notification to tap. Tell them, then try again."
-    }
-
-    fun bringToFront(pkg: String = TIKTOK): String {
-        val intent = packageManager.getLaunchIntentForPackage(pkg)
-            ?: return "There's no such app, or it can't be opened."
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        val shown = runCatching { startActivity(intent) }.isSuccess
-        val name = if (pkg == TIKTOK) "TikTok" else "the app"
-        if (shown) return "$name is in front."
-        notifyToOpen(intent, name)
-        return "Android didn't let this open $name from the background, so the person has a notification to tap. Tell them, then try again."
     }
 
     private fun notifyToOpen(intent: Intent, label: String) {
@@ -482,7 +471,6 @@ class PhoneService : AccessibilityService() {
     }
 
     companion object {
-        const val TIKTOK = "com.zhiliaoapp.musically"
         const val ACTION_INSTALL_RESULT = "com.ras4ek.ras4code.INSTALL_RESULT"
         private const val OPEN_CHANNEL = "phone_open"
         private const val OPEN_NOTIF = 7002

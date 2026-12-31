@@ -36,7 +36,7 @@ Settings the person can change themselves, if they ask: models and providers (Op
 Zen, Claude through Claude Code, ChatGPT sign-in, API keys), a custom OpenAI- or
 Anthropic-compatible API provider with its own base URL and key, the folder for new chats,
 skills and MCP servers, Linux (Alpine) for commands, opencode.json, global rules
-(AGENTS.md), usage limits, control of the phone, MargyT plugin building, themes and live
+(AGENTS.md), usage limits, control of the phone, themes and live
 backgrounds (AMOLED, dark, light, New Year, Neon; aurora, neon grid, New Year, stars),
 and exporting or importing chats. Point them to these instead of editing app files.
 

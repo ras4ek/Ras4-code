@@ -82,8 +82,8 @@ fun boolProp(description: String): JSONObject =
 /**
  * Ras4.Code's built-in Model Context Protocol server. It listens on the loopback interface
  * and speaks the legacy Streamable HTTP dialect, which opencode understands as a remote MCP
- * server. The URL path selects the tool group: `/phone`, `/margyt` or `/chat`, and opencode
- * prefixes the exposed tools with that name, giving `phone_*`, `margyt_*` and `chat_*`.
+ * server. The URL path selects the tool group: `/phone` or `/chat`, and opencode
+ * prefixes the exposed tools with that name, giving `phone_*` and `chat_*`.
  *
  * The server lives on the Application object so that when the activity is recreated the
  * address and bearer token stay the same for the already-running opencode process. Tools
@@ -152,7 +152,6 @@ class BuiltinMcp(private val context: Context) {
         if (brain?.prefs?.phoneControl == true) {
             servers.put("phone", remoteEntry("phone"))
         }
-        servers.put("margyt", remoteEntry("margyt"))
         servers.put("chat", remoteEntry("chat"))
         return servers
     }
@@ -169,7 +168,6 @@ class BuiltinMcp(private val context: Context) {
         val current = brain ?: return emptyList()
         return when (group) {
             "phone" -> if (current.prefs.phoneControl) current.phoneTools.definitions() else emptyList()
-            "margyt" -> current.margytTools.definitions(current)
             "chat" -> chatTools.definitions(current)
             else -> emptyList()
         }
@@ -200,7 +198,6 @@ class BuiltinMcp(private val context: Context) {
             }
             val group = when (path) {
                 "/phone" -> "phone"
-                "/margyt" -> "margyt"
                 "/chat" -> "chat"
                 else -> {
                     reply(client, 404, JSONObject().put("error", "not found").toString())

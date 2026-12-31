@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Shared permission gate for the phone_* and margyt_* tools. The first request opens a
+ * Shared permission gate for the phone_* tools. The first request opens a
  * confirmation screen; a yes lasts 30 minutes after the most recent action, and the
  * accessibility service keeps a mint "take control back" sign on screen while it lasts.
  */

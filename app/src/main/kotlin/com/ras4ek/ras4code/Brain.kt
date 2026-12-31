@@ -1,8 +1,6 @@
 package com.ras4ek.ras4code
 
-import android.app.Activity
 import android.app.Application
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -39,9 +37,6 @@ import com.ras4ek.ras4code.engine.Engine
 import com.ras4ek.ras4code.engine.EngineService
 import com.ras4ek.ras4code.engine.Linux
 import com.ras4ek.ras4code.engine.Local
-import com.ras4ek.ras4code.margyt.MargytLink
-import com.ras4ek.ras4code.margyt.MargytTools
-import com.ras4ek.ras4code.margyt.PluginBuilder
 import com.ras4ek.ras4code.phone.PhoneControl
 import com.ras4ek.ras4code.phone.PhoneService
 import com.ras4ek.ras4code.phone.PhoneTools
@@ -74,17 +69,12 @@ class Brain(app: Application) : AndroidViewModel(app) {
     val linux = Linux(app, engine)
     val local = Local(app)
     val phoneTools = PhoneTools()
-    val pluginBuilder = PluginBuilder(app)
-    val margytLink = MargytLink(app)
-    val margytTools = MargytTools(app, engine, margytLink, pluginBuilder)
 
     /** The Margy Store profile, when signed in. */
     var margyMe by mutableStateOf<MargyMe?>(null)
 
     /** Whether the accessibility service is connected; refreshed when the app comes back. */
     var phoneConnected by mutableStateOf(PhoneService.connected())
-        private set
-    var margytLinked by mutableStateOf(margytLink.linked)
         private set
 
     /** What went wrong starting the models on the phone, if anything. */
@@ -267,10 +257,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { boot() }
     }
 
-    /** Re-read the state of the accessibility service and the MargyT link after returning to the app. */
+    /** Re-read the state of the accessibility service after returning to the app. */
     fun refreshRuntime() {
         phoneConnected = PhoneService.connected()
-        margytLinked = margytLink.linked
     }
 
     fun setPhoneControl(on: Boolean) {
@@ -284,37 +273,6 @@ class Brain(app: Application) : AndroidViewModel(app) {
     fun revokePhoneControl() {
         PhoneControl.revoke()
         phoneConnected = PhoneService.connected()
-    }
-
-    /** Opens MargyT's DevLink pairing screen. */
-    fun margytPairIntent(): Intent =
-        Intent().setClassName("cat.narezany.margyt", "cat.narezany.margyt.DevLinkActivity")
-
-    fun onMargytPaired(resultCode: Int, data: Intent?) {
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            val port = data.getIntExtra("port", 0)
-            val token = data.getStringExtra("token").orEmpty()
-            if (port > 0 && token.isNotEmpty()) {
-                margytLink.pair(port, token)
-                margytLinked = true
-                restart()
-                return
-            }
-        }
-        margytPairFailed()
-    }
-
-    fun margytPairFailed() {
-        notice = tr(
-            "MargyT не подключился. Официальный MargyT принимает только подпись своей официальной сборки, поэтому живое подключение с Ras4.Code не работает; плагины .mtp всё равно собираются на телефоне и ставятся вручную.",
-            "MargyT didn't pair. Official MargyT only accepts the signature of its official build, so live pairing with Ras4.Code won't work; .mtp plugins are still built on the phone and installed by hand.",
-        )
-    }
-
-    fun disconnectMargyt() {
-        margytLink.clear()
-        margytLinked = false
-        restart()
     }
 
     override fun onCleared() {
@@ -1064,8 +1022,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         promptFile.writeText(
             asset("ras4code.md") + "\n" +
                 asset(if (linuxActive) "linux.md" else "android.md") + "\n" +
-                asset(if (prefs.phoneControl) "phone.md" else "phone_off.md") + "\n" +
-                asset(if (margytLinked) "margyt.md" else "margyt_off.md"),
+                asset(if (prefs.phoneControl) "phone.md" else "phone_off.md"),
         )
     }
 

@@ -42,9 +42,7 @@ jobs:
           curl -fsSL -o /tmp/upstream.apk https://margy.narez.xyz/store/files/apk/541aaa57c03ffb9d0358b542.apk
           echo "94a67b200a0ce7a4a777cb282263aca867dc8bc20106b60b031ab182e919dab5  /tmp/upstream.apk" | sha256sum -c -
           unzip -j -o /tmp/upstream.apk 'lib/arm64-v8a/*.so' -d app/src/main/jniLibs/arm64-v8a
-          mkdir -p app/src/main/assets/toolkit
-          unzip -j -o /tmp/upstream.apk 'assets/toolkit/*' -d app/src/main/assets/toolkit
-          ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/assets/toolkit
+          ls -lh app/src/main/jniLibs/arm64-v8a
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4

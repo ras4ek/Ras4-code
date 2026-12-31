@@ -71,9 +71,6 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
         }
     }
 
-    val pairLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        brain.onMargytPaired(result.resultCode, result.data)
-    }
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
         if (picked != null) scope.launch { brain.setWallpaper(picked) }
     }
@@ -391,36 +388,6 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                             Text(tr("Забрать управление", "Take control back"))
                         }
                     }
-                }
-            }
-
-            // ---- MargyT plugins ------------------------------------------------
-
-            Section(tr("Плагины для MargyT", "Plugins for MargyT"))
-            Text(
-                tr(
-                    "Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись своей официальной сборки, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
-                    "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts the signature of its official build, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works.",
-                ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
-            Column(
-                Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    if (brain.margytLinked) tr("Подключён", "Connected") else tr("Не подключён", "Not connected"),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (brain.margytLinked) {
-                    OutlinedButton({ brain.disconnectMargyt() }) { Text(tr("Отключить", "Disconnect")) }
-                } else {
-                    OutlinedButton({
-                        runCatching { pairLauncher.launch(brain.margytPairIntent()) }
-                            .onFailure { brain.margytPairFailed() }
-                    }) { Text(tr("Подключить MargyT", "Connect MargyT")) }
                 }
             }
 
