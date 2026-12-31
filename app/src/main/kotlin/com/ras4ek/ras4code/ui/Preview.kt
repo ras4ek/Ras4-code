@@ -1,6 +1,8 @@
 package com.ras4ek.ras4code.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -36,12 +38,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ras4ek.ras4code.tr
 
-/** A live HTML sandbox for code blocks: JavaScript and DOM storage work, file access stays off. */
+/**
+ * Ras4.Code's built-in HTML preview: JavaScript and DOM storage work so pages and
+ * examples animate, while file and content access stay off.
+ */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun HtmlPreviewDialog(code: String, onClose: () -> Unit) {
     var web by remember { mutableStateOf<WebView?>(null) }
-    var pageTitle by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -55,8 +61,15 @@ fun HtmlPreviewDialog(code: String, onClose: () -> Unit) {
                     IconButton(onClose) { Icon(Icons.Outlined.Close, tr("Закрыть", "Close")) }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(tr("Превью HTML", "HTML preview"), style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        if (pageTitle.isNotBlank()) Text(pageTitle, style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (title.isNotBlank()) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     IconButton({ web?.reload() }) { Icon(Icons.Outlined.Refresh, tr("Обновить", "Reload")) }
                 }
@@ -68,16 +81,23 @@ fun HtmlPreviewDialog(code: String, onClose: () -> Unit) {
                             settings.databaseEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.setSupportMultipleWindows(false)
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
-                            setBackgroundColor(android.graphics.Color.WHITE)
+                            setBackgroundColor(AndroidColor.WHITE)
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    val t = view?.title
-                                    if (!t.isNullOrBlank()) pageTitle = t
+                                    val got = view?.title
+                                    if (!got.isNullOrBlank()) title = got
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onReceivedTitle(view: WebView?, newTitle: String?) {
+                                    if (!newTitle.isNullOrBlank()) title = newTitle
                                 }
                             }
                             loadDataWithBaseURL("https://localhost/", code, "text/html", "utf-8", null)
@@ -89,10 +109,12 @@ fun HtmlPreviewDialog(code: String, onClose: () -> Unit) {
             }
         }
     }
+
     DisposableEffect(Unit) {
         onDispose {
             web?.stopLoading()
             web?.destroy()
+            web = null
         }
     }
 }

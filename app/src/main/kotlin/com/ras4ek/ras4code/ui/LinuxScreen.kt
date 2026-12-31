@@ -51,7 +51,7 @@ import com.ras4ek.ras4code.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** Alpine Linux for the agent: install, switch on or off, and a small console for one's own commands. */
+/** Alpine Linux inside Ras4.Code: install, switch on or off, and a tiny console for your own commands. */
 @Composable
 fun LinuxScreen(brain: Brain, back: () -> Unit) {
     val linux = brain.linux
@@ -60,89 +60,128 @@ fun LinuxScreen(brain: Brain, back: () -> Unit) {
     var progress by remember { mutableStateOf<Float?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var command by remember { mutableStateOf("") }
-    var log by remember { mutableStateOf("") }
-    var running by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf(false) }
+    var transcript by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
 
-    fun run(cmd: String) {
-        if (cmd.isBlank() || running) return
-        running = true
-        log += "$ $cmd\n"
+    fun runShell(text: String) {
+        if (text.isBlank() || busy) return
+        busy = true
+        transcript += "$ $text\n"
         scope.launch {
-            val out = runCatching { linux.run(cmd, brain.claude.dns()) }.getOrElse { it.message ?: it.toString() }
-            log = (log + out + "\n\n").takeLast(20_000)
-            running = false
+            val output = runCatching { linux.run(text, brain.claude.dns()) }.getOrElse { it.message ?: it.toString() }
+            transcript = (transcript + output + "\n\n").takeLast(20_000)
+            busy = false
         }
     }
 
     Page("Linux", back) { mod ->
-        Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(tr("Alpine Linux внутри приложения, как в Termux. Модель запускает в нём свои команды и сама ставит что нужно через apk: python, node, git, компиляторы. Ваши папки видны по тем же путям.",
-                "Alpine Linux inside the app, as in Termux. The model runs its commands there and installs what it needs with apk: python, node, git, compilers. Your folders keep the same paths."),
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(
+            mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                tr(
+                    "Alpine Linux внутри приложения, как в Termux. Модель запускает в нём свои команды и сама ставит что нужно через apk: python, node, git, компиляторы. Ваши папки видны по тем же путям.",
+                    "Alpine Linux inside the app, as in Termux. The model runs its commands there and installs what it needs with apk: python, node, git, compilers. Your folders keep the same paths.",
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             if (!installed) {
                 val p = progress
                 if (p != null) {
                     LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
-                    Text(if (p < 1f) tr("Скачиваю Alpine: ${(p * 100).toInt()}%", "Downloading Alpine: ${(p * 100).toInt()}%")
-                        else tr("Распаковываю…", "Unpacking…"), style = MaterialTheme.typography.bodySmall)
-                } else Button({
-                    progress = 0f
-                    problem = null
-                    scope.launch {
-                        runCatching {
-                            linux.install { done, total -> if (total > 0) scope.launch(Dispatchers.Main) { progress = done.toFloat() / total } }
-                        }.onSuccess {
-                            installed = true
-                            brain.restart()
-                        }.onFailure { problem = it.message ?: it.toString() }
-                        progress = null
+                    Text(
+                        if (p < 1f) tr("Скачиваю Alpine: ${(p * 100).toInt()}%", "Downloading Alpine: ${(p * 100).toInt()}%")
+                        else tr("Распаковываю…", "Unpacking…"),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    Button({
+                        progress = 0f
+                        problem = null
+                        scope.launch {
+                            runCatching {
+                                linux.install { done, total ->
+                                    if (total > 0) scope.launch(Dispatchers.Main) { progress = done.toFloat() / total }
+                                }
+                            }.onSuccess {
+                                installed = true
+                                brain.restart()
+                            }.onFailure { problem = it.message ?: it.toString() }
+                            progress = null
+                        }
+                    }) {
+                        Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
+                        Text(tr("Установить Alpine Linux (около 4 МБ)", "Install Alpine Linux (about 4 MB)"), Modifier.padding(start = 8.dp))
                     }
-                }) {
-                    Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
-                    Text(tr("Установить Alpine Linux (около 4 МБ)", "Install Alpine Linux (about 4 MB)"), Modifier.padding(start = 8.dp))
                 }
             } else {
-                Row(Modifier.fillMaxWidth().clickable {
-                    brain.update { it.copy(linux = !it.linux) }
-                    brain.restart()
-                }, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        brain.update { it.copy(linux = !it.linux) }
+                        brain.restart()
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
                         Text(tr("Команды модели в Linux", "Model's commands in Linux"))
-                        Text("Alpine ${linux.version.orEmpty()}", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Alpine ${linux.version.orEmpty()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Switch(brain.prefs.linux, { v -> brain.update { it.copy(linux = v) }; brain.restart() })
+                    Switch(brain.prefs.linux, { v ->
+                        brain.update { it.copy(linux = v) }
+                        brain.restart()
+                    })
                 }
 
                 Section(tr("Консоль", "Console"))
-                Text(tr("Каждая команда запускается отдельно в папке приложения. Например: apk add python3",
-                    "Each command runs on its own in the app folder. For example: apk add python3"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (log.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()) {
-                    SelectionContainer {
-                        Text(log.trimEnd(), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp,
-                            modifier = Modifier.padding(12.dp).horizontalScroll(rememberScrollState()))
+                Text(
+                    tr(
+                        "Каждая команда запускается отдельно в папке приложения. Например: apk add python3",
+                        "Each command runs on its own in the app folder. For example: apk add python3",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (transcript.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                transcript.trimEnd(),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
+                            )
+                        }
                     }
                 }
-                OutlinedTextField(command, { command = it }, singleLine = true,
+                OutlinedTextField(
+                    command, { command = it }, singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     placeholder = { Text("apk add python3") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { run(command); command = "" }),
+                    keyboardActions = KeyboardActions(onSend = { runShell(command); command = "" }),
                     trailingIcon = {
-                        if (running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else IconButton({ run(command); command = "" }) { Icon(Icons.AutoMirrored.Outlined.Send, null) }
+                        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else IconButton({ runShell(command); command = "" }) { Icon(Icons.AutoMirrored.Outlined.Send, null) }
                     },
-                    modifier = Modifier.fillMaxWidth())
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({ run("cat /etc/alpine-release; uname -m; apk --version") }, enabled = !running) {
+                    OutlinedButton({ runShell("cat /etc/alpine-release; uname -m; apk --version") }, enabled = !busy) {
                         Text(tr("Проверить", "Check"))
                     }
-                    TextButton({ removing = true }) { Text(tr("Удалить Linux", "Remove Linux")) }
+                    TextButton({ confirmRemove = true }) { Text(tr("Удалить Linux", "Remove Linux")) }
                 }
             }
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -150,20 +189,32 @@ fun LinuxScreen(brain: Brain, back: () -> Unit) {
         }
     }
 
-    if (removing) AlertDialog(
-        onDismissRequest = { removing = false },
-        title = { Text(tr("Удалить Linux?", "Remove Linux?")) },
-        text = { Text(tr("Удалится всё, что установлено внутри (пакеты, /root). Ваши папки на телефоне не тронутся.",
-            "Everything installed inside goes (packages, /root). Your folders on the phone stay.")) },
-        confirmButton = {
-            TextButton({
-                removing = false
-                scope.launch(Dispatchers.IO) {
-                    linux.remove()
-                    launch(Dispatchers.Main) { installed = false; log = ""; brain.restart() }
-                }
-            }) { Text(tr("Удалить", "Remove")) }
-        },
-        dismissButton = { TextButton({ removing = false }) { Text(tr("Отмена", "Cancel")) } },
-    )
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text(tr("Удалить Linux?", "Remove Linux?")) },
+            text = {
+                Text(
+                    tr(
+                        "Удалится всё, что установлено внутри (пакеты, /root). Ваши папки на телефоне не тронутся.",
+                        "Everything installed inside goes (packages, /root). Your folders on the phone stay.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    confirmRemove = false
+                    scope.launch(Dispatchers.IO) {
+                        linux.remove()
+                        launch(Dispatchers.Main) {
+                            installed = false
+                            transcript = ""
+                            brain.restart()
+                        }
+                    }
+                }) { Text(tr("Удалить", "Remove")) }
+            },
+            dismissButton = { TextButton({ confirmRemove = false }) { Text(tr("Отмена", "Cancel")) } },
+        )
+    }
 }

@@ -276,7 +276,7 @@ class Margy(private val context: Context) {
     }
 
     companion object {
-        private const val SITE = "https://margy.narez.xyz"
+        const val SITE = "https://margy.narez.xyz"
         private const val STORE = "$SITE/store/api"
         private const val PATCHER = "$SITE/api/patcher"
         private const val POLLS = 150

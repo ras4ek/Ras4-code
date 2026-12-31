@@ -12,9 +12,13 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** The chat_* MCP tools: things that appear in the conversation for the person to open. */
+/**
+ * The chat_* MCP tools: files that show up right in the conversation as cards the
+ * person can open, preview, copy or share.
+ */
 class ChatTools(private val context: Context) {
-    private val maxBytes = 160L * 1024 * 1024
+    /** Cards are copied into the app; anything bigger than this is too heavy for the chat. */
+    private val cardLimit = 160L * 1024 * 1024
 
     private fun safeName(raw: String): String {
         val cleaned = raw.substringAfterLast('/').substringAfterLast('\\')
@@ -22,56 +26,66 @@ class ChatTools(private val context: Context) {
         return cleaned.ifBlank { "file" }.take(120)
     }
 
-    private fun candidate(raw: String, brain: Brain): File? {
+    /** Resolves a path the model gave: absolute, next to the chat, in the app folder or in phone storage. */
+    private fun locate(raw: String, brain: Brain): File? {
         val cleaned = raw.trim().removePrefix("file://").removePrefix("~")
         if (cleaned.isEmpty()) return null
-        val direct = File(cleaned)
-        if (cleaned.startsWith("/")) return direct.takeIf { it.exists() } ?: candidate(direct.name, brain)
-        val roots = listOfNotNull(
-            brain.session()?.directory?.let { File(it) },
-            brain.folder(),
-            brain.engine.workspace,
-            brain.phone,
-        ) + listOf(
-            File(brain.phone, "Download"),
-            File(brain.phone, "Documents"),
-            File(brain.phone, "DCIM"),
-            File(brain.phone, "Pictures"),
-        )
-        return roots.map { File(it, cleaned) }.firstOrNull { it.exists() }
+        if (cleaned.startsWith("/")) {
+            val direct = File(cleaned)
+            return if (direct.exists()) direct else locate(direct.name, brain)
+        }
+        val roots = buildList {
+            brain.session()?.directory?.let { add(File(it)) }
+            add(brain.folder())
+            add(brain.engine.workspace)
+            add(brain.phone)
+            add(File(brain.phone, "Download"))
+            add(File(brain.phone, "Documents"))
+            add(File(brain.phone, "DCIM"))
+            add(File(brain.phone, "Pictures"))
+        }.distinctBy { it.absolutePath }
+        return roots.asSequence().map { File(it, cleaned) }.firstOrNull { it.exists() }
     }
 
-    private fun zipFolder(dir: File, out: File) {
-        val base = dir.absolutePath.trimEnd('/') + "/"
+    private fun zipFolder(folder: File, out: File) {
+        val base = folder.absolutePath.trimEnd('/') + "/"
+        val baseCanonical = runCatching { folder.canonicalPath.trimEnd('/') + "/" }.getOrDefault(base)
         ZipOutputStream(FileOutputStream(out)).use { zip ->
-            dir.walkTopDown().forEach { f ->
-                if (!f.exists() || f.absolutePath == out.absolutePath) return@forEach
-                val rel = f.absolutePath.removePrefix(base)
-                if (rel.isEmpty() || rel.startsWith(".")) return@forEach
-                if (f.isDirectory) {
-                    zip.putNextEntry(ZipEntry("$rel/"))
+            folder.walkTopDown().maxDepth(40).forEach { entry ->
+                if (!entry.exists() || entry.absolutePath == out.absolutePath) return@forEach
+                val canonical = runCatching { entry.canonicalPath }.getOrNull() ?: return@forEach
+                // Never pack a link that points outside the folder the person asked for.
+                if (!canonical.startsWith(baseCanonical)) return@forEach
+                val relative = entry.absolutePath.removePrefix(base)
+                if (relative.isEmpty() || relative.startsWith(".")) return@forEach
+                if (entry.isDirectory) {
+                    zip.putNextEntry(ZipEntry("$relative/"))
                     zip.closeEntry()
-                } else if (f.isFile) {
-                    zip.putNextEntry(ZipEntry(rel))
-                    f.inputStream().use { it.copyTo(zip) }
+                } else if (entry.isFile) {
+                    zip.putNextEntry(ZipEntry(relative))
+                    entry.inputStream().use { it.copyTo(zip) }
                     zip.closeEntry()
                 }
             }
         }
     }
 
-    private fun copyCapped(src: File, dst: File) {
-        src.inputStream().use { ins ->
-            dst.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024)
+    private fun copyWithLimit(source: File, target: File) {
+        source.inputStream().use { input ->
+            target.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
                 var total = 0L
                 while (true) {
-                    val n = ins.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > maxBytes) error(tr("Файл больше 160 МБ — слишком большой для карточки в чате.",
-                        "The file is over 160 MB — too big for a chat card."))
-                    out.write(buf, 0, n)
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > cardLimit) {
+                        error(tr(
+                            "Файл больше 160 МБ — слишком большой для карточки в чате.",
+                            "The file is over 160 MB — too big for a chat card.",
+                        ))
+                    }
+                    output.write(buffer, 0, read)
                 }
             }
         }
@@ -93,38 +107,40 @@ class ChatTools(private val context: Context) {
         ) { args ->
             try {
                 val raw = args.optString("path").trim()
-                val found = if (raw.isEmpty()) null else candidate(raw, brain)
+                val found = if (raw.isEmpty()) null else locate(raw, brain)
                 when {
                     raw.isEmpty() -> McpResult.text(tr("Не указан путь к файлу.", "No file path given."), true)
                     found == null -> McpResult.text(
-                        tr("Файл не найден: $raw. Проверьте путь относительно папки чата ${brain.folder().absolutePath}.",
-                            "File not found: $raw. Check the path relative to the chat folder ${brain.folder().absolutePath}."),
+                        tr(
+                            "Файл не найден: $raw. Проверьте путь относительно папки чата ${brain.folder().absolutePath}.",
+                            "File not found: $raw. Check the path relative to the chat folder ${brain.folder().absolutePath}.",
+                        ),
                         true,
                     )
                     else -> {
-                        val displayName = safeName(
+                        val shownName = safeName(
                             args.optString("name").trim().ifBlank {
                                 if (found.isDirectory) found.name + ".zip" else found.name
                             },
                         )
-                        val dir = File(context.filesDir, "chat_files/${UUID.randomUUID()}").apply { mkdirs() }
-                        val out = File(dir, displayName)
+                        val folder = File(context.filesDir, "chat_files/${UUID.randomUUID()}").apply { mkdirs() }
+                        val card = File(folder, shownName)
                         try {
-                            if (found.isDirectory) zipFolder(found, out) else copyCapped(found, out)
+                            if (found.isDirectory) zipFolder(found, card) else copyWithLimit(found, card)
                         } catch (e: Throwable) {
-                            dir.deleteRecursively()
+                            folder.deleteRecursively()
                             throw e
                         }
-                        val mime = if (found.isDirectory) "application/zip" else ChatFile.mimeOf(displayName)
+                        val mime = if (found.isDirectory) "application/zip" else ChatFile.mimeOf(shownName)
                         val caption = args.optString("caption").trim().takeIf { it.isNotEmpty() }
                         val payload = jsonOf(
                             "ok" to true,
-                            "name" to displayName,
+                            "name" to shownName,
                             "mime" to mime,
-                            "size" to out.length(),
-                            "path" to out.absolutePath,
+                            "size" to card.length(),
+                            "path" to card.absolutePath,
                             "caption" to caption,
-                            "message" to tr("Файл показан в чате как карточка: $displayName", "The file is shown in the chat as a card: $displayName"),
+                            "message" to tr("Файл показан в чате как карточка: $shownName", "The file is shown in the chat as a card: $shownName"),
                         )
                         McpResult.text(payload.toString())
                     }

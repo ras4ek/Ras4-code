@@ -19,12 +19,12 @@ import androidx.compose.ui.unit.sp
 import com.ras4ek.ras4code.R
 import com.ras4ek.ras4code.data.Prefs
 
-// Ras4.Code accent: neon mint-cyan.
+/** Ras4.Code accent: neon mint-cyan. */
 val Ras4Accent = Color(0xFF5EEAD4)
-// Red for every copy control.
+/** Red for every copy control. */
 val Ras4Copy = Color(0xFFFF3D5A)
 
-// Rubik bundled as static TTFs so titles are bold even on Android 11.
+// Rubik ships with Ras4.Code as static TTFs so headings stay bold on Android 11 too.
 val Rubik = FontFamily(
     Font(R.font.rubik_regular, FontWeight.Normal),
     Font(R.font.rubik_medium, FontWeight.Medium),
@@ -52,7 +52,7 @@ private val Ras4Typography = Typography(
     labelSmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.2.sp),
 )
 
-private val Light = lightColorScheme(
+private val LightScheme = lightColorScheme(
     primary = Color(0xFF0F766E), onPrimary = Color.White,
     primaryContainer = Color(0xFFA7F3EA), onPrimaryContainer = Color(0xFF00201C),
     secondary = Color(0xFF4A6360), secondaryContainer = Color(0xFFCCE8E4), onSecondaryContainer = Color(0xFF051F1D),
@@ -64,7 +64,8 @@ private val Light = lightColorScheme(
     surfaceContainer = Color(0xFFEAF0EE), surfaceContainerHigh = Color(0xFFE4EAE8),
     surfaceContainerHighest = Color(0xFFDFE5E3),
 )
-private val Dark = darkColorScheme(
+
+private val DarkScheme = darkColorScheme(
     primary = Ras4Accent, onPrimary = Color(0xFF003731),
     primaryContainer = Color(0xFF005048), onPrimaryContainer = Color(0xFFA7F3EA),
     secondary = Color(0xFFB0CCC7), secondaryContainer = Color(0xFF324B47), onSecondaryContainer = Color(0xFFCCE8E4),
@@ -76,8 +77,9 @@ private val Dark = darkColorScheme(
     surfaceContainer = Color(0xFF161C1A), surfaceContainerHigh = Color(0xFF202725),
     surfaceContainerHighest = Color(0xFF2A3230),
 )
+
 // Pure #000000 everywhere: AMOLED pixels switch off completely.
-private val Amoled = darkColorScheme(
+private val AmoledScheme = darkColorScheme(
     primary = Ras4Accent, onPrimary = Color(0xFF00201C),
     primaryContainer = Color(0xFF0B3B35), onPrimaryContainer = Color(0xFFB8FFF5),
     secondary = Color(0xFF9FD8CF), secondaryContainer = Color(0xFF11302C), onSecondaryContainer = Color(0xFFD0F6F0),
@@ -92,8 +94,9 @@ private val Amoled = darkColorScheme(
     error = Color(0xFFFF8A8A), onError = Color(0xFF3B0000),
     errorContainer = Color(0xFF3A1414), onErrorContainer = Color(0xFFFFDAD6),
 )
-// New Year: deep sapphire night, warm gold, coral and mint lights.
-private val NewYear = darkColorScheme(
+
+// New Year: deep sapphire night with gold, coral and mint lights.
+private val NewYearScheme = darkColorScheme(
     primary = Color(0xFFFFD166), onPrimary = Color(0xFF2A1B00),
     primaryContainer = Color(0xFF5A3D00), onPrimaryContainer = Color(0xFFFFE9A8),
     secondary = Color(0xFFFF8FA3), secondaryContainer = Color(0xFF5A1A2E), onSecondaryContainer = Color(0xFFFFD9E0),
@@ -108,8 +111,9 @@ private val NewYear = darkColorScheme(
     error = Color(0xFFFF8A8A), onError = Color(0xFF3B0000),
     errorContainer = Color(0xFF5A1020), onErrorContainer = Color(0xFFFFDAD6),
 )
+
 // Neon: electric cyan and hot pink over deep violet.
-private val Neon = darkColorScheme(
+private val NeonScheme = darkColorScheme(
     primary = Color(0xFF00F0FF), onPrimary = Color(0xFF002B33),
     primaryContainer = Color(0xFF003840), onPrimaryContainer = Color(0xFFB8FAFF),
     secondary = Color(0xFFFF6BDA), secondaryContainer = Color(0xFF4A0B45), onSecondaryContainer = Color(0xFFFFD6F7),
@@ -125,6 +129,7 @@ private val Neon = darkColorScheme(
     errorContainer = Color(0xFF4A0B1E), onErrorContainer = Color(0xFFFFDAD6),
 )
 
+/** Picks the theme and lets surfaces go slightly see-through when a live background is behind them. */
 @Composable
 fun Ras4Theme(prefs: Prefs, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
@@ -135,22 +140,25 @@ fun Ras4Theme(prefs: Prefs, content: @Composable () -> Unit) {
     }
     val context = LocalContext.current
     val base = when {
-        prefs.theme == "amoled" -> Amoled
-        prefs.theme == "newyear" -> NewYear
-        prefs.theme == "neon" -> Neon
+        prefs.theme == "amoled" -> AmoledScheme
+        prefs.theme == "newyear" -> NewYearScheme
+        prefs.theme == "neon" -> NeonScheme
         prefs.dynamic && Build.VERSION.SDK_INT >= 31 ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> Dark
-        else -> Light
+        dark -> DarkScheme
+        else -> LightScheme
     }
-    val backdrop = activeBackdrop(prefs)
-    val colours = if (backdrop == null) base else base.copy(
-        surface = base.surface.copy(alpha = 0.74f),
-        surfaceContainerLowest = base.surfaceContainerLowest.copy(alpha = 0.64f),
-        surfaceContainerLow = base.surfaceContainerLow.copy(alpha = 0.72f),
-        surfaceContainer = base.surfaceContainer.copy(alpha = 0.78f),
-        surfaceContainerHigh = base.surfaceContainerHigh.copy(alpha = 0.84f),
-        surfaceContainerHighest = base.surfaceContainerHighest.copy(alpha = 0.90f),
-    )
+    val colours = if (activeBackdrop(prefs) == null) {
+        base
+    } else {
+        base.copy(
+            surface = base.surface.copy(alpha = 0.74f),
+            surfaceContainerLowest = base.surfaceContainerLowest.copy(alpha = 0.64f),
+            surfaceContainerLow = base.surfaceContainerLow.copy(alpha = 0.72f),
+            surfaceContainer = base.surfaceContainer.copy(alpha = 0.78f),
+            surfaceContainerHigh = base.surfaceContainerHigh.copy(alpha = 0.84f),
+            surfaceContainerHighest = base.surfaceContainerHighest.copy(alpha = 0.90f),
+        )
+    }
     MaterialTheme(colorScheme = colours, typography = Ras4Typography, content = content)
 }
