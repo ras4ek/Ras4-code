@@ -32,13 +32,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,224 +47,436 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.ras4ek.ras4code.BuildConfig
 import com.ras4ek.ras4code.Brain
+import com.ras4ek.ras4code.BuildConfig
 import com.ras4ek.ras4code.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class Choice(val value: String, val label: String, val note: String)
 
 @Composable
 fun SettingsScreen(brain: Brain, back: () -> Unit) {
     var rules by remember { mutableStateOf<String?>(null) }
+    var wipeOpen by remember { mutableStateOf(false) }
+    var folderPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { rules = withContext(Dispatchers.IO) { brain.rulesFile.takeIf { it.exists() }?.readText().orEmpty() } }
-    var wipe by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     val context = LocalContext.current
-    val pairLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        brain.onMargytPaired(res.resultCode, res.data)
+
+    LaunchedEffect(Unit) {
+        rules = withContext(Dispatchers.IO) {
+            brain.rulesFile.takeIf { it.exists() }?.readText().orEmpty()
+        }
+    }
+
+    val pairLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        brain.onMargytPaired(result.resultCode, result.data)
     }
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
         if (picked != null) scope.launch { brain.setWallpaper(picked) }
     }
+
+    fun pickWallpaper() {
+        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
     Page(tr("Настройки", "Settings"), back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
+            // ---- appearance ---------------------------------------------------
+
             Section(tr("Оформление", "Look"))
             val themes = listOf(
-                Triple("amoled", "AMOLED", tr("Чёрный фон, экономит батарею", "True black, saves battery")),
-                Triple("dark", tr("Тёмная", "Dark"), tr("Глубокий графит и мятный акцент", "Deep graphite and mint accent")),
-                Triple("light", tr("Светлая", "Light"), tr("Светлый фон и бирюзовый акцент", "Light background and teal accent")),
-                Triple("system", tr("Как в системе", "As the system"), tr("Следует настройке телефона", "Follows the phone's setting")),
-                Triple("newyear", tr("Новый год", "New Year"), tr("Сапфировая ночь, золото и огни", "Sapphire night, gold and lights")),
-                Triple("neon", tr("Неон", "Neon"), tr("Розовый и бирюзовый киберпанк", "Pink and cyan cyberpunk")),
+                Choice("amoled", "AMOLED", tr("Чёрный фон, экономит батарею", "True black, saves battery")),
+                Choice("dark", tr("Тёмная", "Dark"), tr("Глубокий графит и мятный акцент", "Deep graphite and mint accent")),
+                Choice("light", tr("Светлая", "Light"), tr("Светлый фон и бирюзовый акцент", "Light background and teal accent")),
+                Choice("system", tr("Как в системе", "As the system"), tr("Следует настройке телефона", "Follows the phone's setting")),
+                Choice("newyear", tr("Новый год", "New Year"), tr("Сапфировая ночь, золото и огни", "Sapphire night, gold and lights")),
+                Choice("neon", tr("Неон", "Neon"), tr("Розовый и бирюзовый киберпанк", "Pink and cyan cyberpunk")),
             )
-            ChoiceGrid(themes.chunked(2)) { v, label, sub ->
-                ChoiceCard(label, sub, swatchForTheme(v), brain.prefs.theme == v) { brain.update { it.copy(theme = v) } }
-            }
-            if (Build.VERSION.SDK_INT >= 31) Row(
-                Modifier.fillMaxWidth().clickable { brain.update { it.copy(dynamic = !it.dynamic) } }.padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(tr("Цвета обоев", "Wallpaper colours"))
-                    Text(tr("Акцент из обоев (кроме AMOLED, «Новый год» и «Неон»)", "Accent from wallpaper (except AMOLED, New Year and Neon)"),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(brain.prefs.dynamic, { v -> brain.update { it.copy(dynamic = v) } })
+            ChoiceGrid(themes) { choice ->
+                ChoiceCard(
+                    label = choice.label,
+                    sub = choice.note,
+                    swatch = swatchForTheme(choice.value),
+                    selected = brain.prefs.theme == choice.value,
+                ) { brain.update { it.copy(theme = choice.value) } }
             }
 
+            if (Build.VERSION.SDK_INT >= 31) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { brain.update { it.copy(dynamic = !it.dynamic) } }
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(tr("Цвета обоев", "Wallpaper colours"))
+                        Text(
+                            tr(
+                                "Акцент из обоев (кроме AMOLED, «Новый год» и «Неон»)",
+                                "Accent from wallpaper (except AMOLED, New Year and Neon)",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(brain.prefs.dynamic, { on -> brain.update { it.copy(dynamic = on) } })
+                }
+            }
+
+            // ---- own wallpaper ------------------------------------------------
+
             Section(tr("Свои живые обои", "Your live wallpaper"))
-            Text(tr("Сохраните картинку из Pinterest или другого приложения в галерею и выберите её здесь — Ras4.Code оживит её плавным движением и эффектом поверх. Картинка хранится внутри приложения и работает без интернета.",
-                "Save a picture from Pinterest or another app to your gallery and pick it here — Ras4.Code brings it to life with slow motion and an effect on top. The picture stays inside the app and works offline."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+            Text(
+                tr(
+                    "Сохраните картинку из Pinterest или другого приложения в галерею и выберите её здесь — Ras4.Code оживит её плавным движением и эффектом поверх. Картинка хранится внутри приложения и работает без интернета.",
+                    "Save a picture from Pinterest or another app to your gallery and pick it here — Ras4.Code brings it to life with slow motion and an effect on top. The picture stays inside the app and works offline.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            Row(
+                Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    tr("Идеи и картинки:", "Ideas and pictures:"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton({ uri.openUri("https://www.pinterest.com/") }) { Text("Pinterest") }
+            }
+
             val ownWallpaper = customWallpaper(brain.prefs)
             if (ownWallpaper != null) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Thumb(ownWallpaper, 92, Modifier.clip(RoundedCornerShape(16.dp)))
-                    Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(tr("Обои включены", "Wallpaper is on"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(tr("Двигается сама и использует эффект ниже", "It moves on its own and uses the effect below"),
-                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .padding(start = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            tr("Обои включены", "Wallpaper is on"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            tr("Двигается сама и использует эффект ниже", "It moves on its own and uses the effect below"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            OutlinedButton({ wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
-                                Text(tr("Сменить", "Change"))
-                            }
+                            OutlinedButton({ pickWallpaper() }) { Text(tr("Сменить", "Change")) }
                             TextButton({ brain.clearWallpaper() }) { Text(tr("Убрать", "Remove")) }
                         }
                     }
                 }
-                Text(tr("Эффект поверх фото", "Effect over the photo"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
-                val effects = listOf(
-                    Triple("auto", tr("Авто", "Auto"), tr("Искры в тёмной теме, боке в светлой", "Sparkles in dark, bokeh in light")),
-                    Triple("sparkles", tr("Искры", "Sparkles"), tr("Золотистые звёздочки", "Golden sparkles")),
-                    Triple("bokeh", tr("Боке", "Bokeh"), tr("Цветные мягкие круги", "Soft coloured circles")),
-                    Triple("snow", tr("Снег", "Snow"), tr("Медленно падающие снежинки", "Slow falling snow")),
-                    Triple("stars", tr("Звёзды", "Stars"), tr("Звёздная пыль и падающая звезда", "Stardust and a shooting star")),
-                    Triple("rain", tr("Дождь", "Rain"), tr("Косые струи дождя", "Slanting rain streaks")),
-                    Triple("petals", tr("Лепестки", "Petals"), tr("Розовые лепестки сакуры", "Pink sakura petals")),
-                    Triple("fireflies", tr("Светлячки", "Fireflies"), tr("Тёплые светящиеся точки", "Warm glowing dots")),
-                    Triple("none", tr("Без частиц", "No particles"), tr("Только плавное движение фото", "Only the slow photo motion")),
+
+                Text(
+                    tr("Эффект поверх фото", "Effect over the photo"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                 )
-                ChoiceGrid(effects.chunked(2)) { v, label, sub ->
-                    ChoiceCard(label, sub, swatchForEffect(v), brain.prefs.wallpaperEffect == v) { brain.update { it.copy(wallpaperEffect = v) } }
+                val effects = listOf(
+                    Choice("auto", tr("Авто", "Auto"), tr("Искры в тёмной теме, боке в светлой", "Sparkles in dark, bokeh in light")),
+                    Choice("sparkles", tr("Искры", "Sparkles"), tr("Золотистые звёздочки", "Golden sparkles")),
+                    Choice("bokeh", tr("Боке", "Bokeh"), tr("Цветные мягкие круги", "Soft coloured circles")),
+                    Choice("snow", tr("Снег", "Snow"), tr("Медленно падающие снежинки", "Slow falling snow")),
+                    Choice("stars", tr("Звёзды", "Stars"), tr("Звёздная пыль и падающая звезда", "Stardust and a shooting star")),
+                    Choice("rain", tr("Дождь", "Rain"), tr("Косые струи дождя", "Slanting rain streaks")),
+                    Choice("petals", tr("Лепестки", "Petals"), tr("Розовые лепестки сакуры", "Pink sakura petals")),
+                    Choice("fireflies", tr("Светлячки", "Fireflies"), tr("Тёплые светящиеся точки", "Warm glowing dots")),
+                    Choice("none", tr("Без частиц", "No particles"), tr("Только плавное движение фото", "Only the slow photo motion")),
+                )
+                ChoiceGrid(effects) { choice ->
+                    ChoiceCard(
+                        label = choice.label,
+                        sub = choice.note,
+                        swatch = swatchForEffect(choice.value),
+                        selected = brain.prefs.wallpaperEffect == choice.value,
+                    ) { brain.update { it.copy(wallpaperEffect = choice.value) } }
                 }
             } else {
                 OutlinedButton(
-                    { wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                    { pickWallpaper() },
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
                 ) { Text(tr("Выбрать фото из галереи", "Pick a photo from the gallery")) }
             }
 
+            // ---- built-in backgrounds -----------------------------------------
+
             Section(tr("Встроенные живые обои", "Built-in live backgrounds"))
-            Text(tr("Рисуются прямо на телефоне, без интернета. Если телефон греется, выберите «Без обоев».",
-                "Drawn right on the phone, no internet needed. If the phone gets hot, pick “No background”."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+            Text(
+                tr(
+                    "Рисуются прямо на телефоне, без интернета. Если телефон греется, выберите «Без обоев».",
+                    "Drawn right on the phone, no internet needed. If the phone gets hot, pick “No background”.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+            )
             val backgrounds = listOf(
-                Triple("auto", tr("Авто", "Auto"), tr("По теме: у «Новый год» и «Неон» свои", "Follows the theme: New Year and Neon bring their own")),
-                Triple("none", tr("Без обоев", "No background"), tr("Спокойный однотонный фон", "Calm solid background")),
-                Triple("aurora", tr("Аврора", "Aurora"), tr("Плавные волны света", "Slow waves of light")),
-                Triple("sunset", tr("Закат", "Sunset"), tr("Тёплое небо, облака и вода", "Warm sky, clouds and water")),
-                Triple("ocean", tr("Океан", "Ocean"), tr("Луна, волны и блики", "Moon, waves and glints")),
-                Triple("sakura", tr("Сакура", "Sakura"), tr("Розовое небо и лепестки", "Pink sky and petals")),
-                Triple("fireflies", tr("Светлячки", "Fireflies"), tr("Лес в сумерках и огоньки", "Twilight forest and glowing dots")),
-                Triple("neon", tr("Неоновая сетка", "Neon grid"), tr("Синтвейв-горизонт", "Synthwave horizon")),
-                Triple("newyear", tr("Новый год", "New Year"), tr("Снег, гирлянда и салют", "Snow, garland and fireworks")),
-                Triple("stars", tr("Звёзды", "Stars"), tr("Звёздное небо и падающая звезда", "Starry sky and a shooting star")),
+                Choice("auto", tr("Авто", "Auto"), tr("По теме: у «Новый год» и «Неон» свои", "Follows the theme: New Year and Neon bring their own")),
+                Choice("none", tr("Без обоев", "No background"), tr("Спокойный однотонный фон", "Calm solid background")),
+                Choice("aurora", tr("Аврора", "Aurora"), tr("Плавные волны света", "Slow waves of light")),
+                Choice("sunset", tr("Закат", "Sunset"), tr("Тёплое небо, облака и вода", "Warm sky, clouds and water")),
+                Choice("ocean", tr("Океан", "Ocean"), tr("Луна, волны и блики", "Moon, waves and glints")),
+                Choice("sakura", tr("Сакура", "Sakura"), tr("Розовое небо и лепестки", "Pink sky and petals")),
+                Choice("fireflies", tr("Светлячки", "Fireflies"), tr("Лес в сумерках и огоньки", "Twilight forest and glowing dots")),
+                Choice("neon", tr("Неоновая сетка", "Neon grid"), tr("Синтвейв-горизонт", "Synthwave horizon")),
+                Choice("newyear", tr("Новый год", "New Year"), tr("Снег, гирлянда и салют", "Snow, garland and fireworks")),
+                Choice("stars", tr("Звёзды", "Stars"), tr("Звёздное небо и падающая звезда", "Starry sky and a shooting star")),
             )
-            ChoiceGrid(backgrounds.chunked(2)) { v, label, sub ->
-                ChoiceCard(label, sub, swatchForBackground(v), ownWallpaper == null && brain.prefs.background == v) { brain.setBackground(v) }
+            ChoiceGrid(backgrounds) { choice ->
+                ChoiceCard(
+                    label = choice.label,
+                    sub = choice.note,
+                    swatch = swatchForBackground(choice.value),
+                    selected = ownWallpaper == null && brain.prefs.background == choice.value,
+                ) { brain.setBackground(choice.value) }
             }
-            if (ownWallpaper != null) Text(
-                tr("Сейчас включены свои обои из галереи. Выбор встроенных заменит их.", "Your gallery wallpaper is on now. Picking a built-in one will replace it."),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            )
+            if (ownWallpaper != null) {
+                Text(
+                    tr(
+                        "Сейчас включены свои обои из галереи. Выбор встроенных заменит их.",
+                        "Your gallery wallpaper is on now. Picking a built-in one will replace it.",
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
+
+            // ---- model rules ---------------------------------------------------
 
             Section(tr("Правила для модели", "Rules for the model"))
-            Text(tr("Общий AGENTS.md opencode: что модель должна помнить в каждом чате.",
-                "opencode's global AGENTS.md: what the model keeps in mind in every chat."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
-            rules?.let { r ->
-                OutlinedTextField(r, { rules = it }, minLines = 3, maxLines = 12,
+            Text(
+                tr(
+                    "Общий AGENTS.md opencode: что модель должна помнить в каждом чате.",
+                    "opencode's global AGENTS.md: what the model keeps in mind in every chat.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            rules?.let { current ->
+                OutlinedTextField(
+                    current,
+                    { rules = it },
+                    minLines = 3,
+                    maxLines = 12,
                     placeholder = { Text(tr("Например: отвечай кратко и по-русски", "For example: answer briefly")) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp))
-                TextButton({ scope.launch { runCatching { brain.saveRules(r) } } }, Modifier.padding(start = 12.dp)) {
-                    Text(tr("Сохранить правила", "Save the rules"))
-                }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                )
+                TextButton(
+                    { scope.launch { runCatching { brain.saveRules(current) } } },
+                    Modifier.padding(start = 12.dp),
+                ) { Text(tr("Сохранить правила", "Save the rules")) }
             }
+
+            // ---- files ---------------------------------------------------------
 
             Section(tr("Файлы", "Files"))
-            var folders by remember { mutableStateOf(false) }
-            Row(Modifier.fillMaxWidth().clickable { folders = true }.padding(horizontal = 24.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { folderPicker = true }
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(tr("Папка для новых чатов", "Folder for new chats"))
-                    Text(brain.folderLabel(brain.folder().absolutePath), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        brain.folderLabel(brain.folder().absolutePath),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            if (folders) FolderDialog(brain) { folders = false }
-            Row(Modifier.fillMaxWidth().clickable { brain.screens.add("linux") }.padding(horizontal = 24.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            if (folderPicker) FolderDialog(brain) { folderPicker = false }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { brain.screens.add("linux") }
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(tr("Linux для модели", "Linux for the model"))
-                    Text(when {
-                        !brain.linux.installed -> tr("Не установлен: команды идут в оболочку Android", "Not installed: commands go to Android's shell")
-                        brain.prefs.linux -> "Alpine ${brain.linux.version.orEmpty()}"
-                        else -> tr("Установлен, выключен", "Installed, off")
-                    }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        when {
+                            !brain.linux.installed ->
+                                tr("Не установлен: команды идут в оболочку Android", "Not installed: commands go to Android's shell")
+                            brain.prefs.linux -> "Alpine ${brain.linux.version.orEmpty()}"
+                            else -> tr("Установлен, выключен", "Installed, off")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
+            // ---- phone control -------------------------------------------------
+
             Section(tr("Управление телефоном", "Control of the phone"))
-            Row(Modifier.fillMaxWidth().clickable { brain.setPhoneControl(!brain.prefs.phoneControl) }.padding(horizontal = 24.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { brain.setPhoneControl(!brain.prefs.phoneControl) }
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(tr("Разрешить агенту управлять телефоном", "Let the agent control the phone"))
                     Text(
                         when {
-                            !brain.prefs.phoneControl -> tr("Выключено: инструментов phone_* нет", "Off: no phone_* tools")
-                            !brain.phoneConnected -> tr("Включено, но служба специальных возможностей выключена", "On, but the accessibility service is off")
-                            else -> tr("Служба подключена: первый вызов спросит разрешение на 30 минут", "Service connected: the first call asks for 30 minutes")
+                            !brain.prefs.phoneControl ->
+                                tr("Выключено: инструментов phone_* нет", "Off: no phone_* tools")
+                            !brain.phoneConnected ->
+                                tr("Включено, но служба специальных возможностей выключена", "On, but the accessibility service is off")
+                            else ->
+                                tr(
+                                    "Служба подключена: первый вызов спросит разрешение на 30 минут",
+                                    "Service connected: the first call asks for 30 minutes",
+                                )
                         },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(brain.prefs.phoneControl, { brain.setPhoneControl(it) })
+                Switch(brain.prefs.phoneControl, { on -> brain.setPhoneControl(on) })
             }
             if (brain.prefs.phoneControl) {
-                Text(tr("Включите Ras4.Code в специальных возможностях. Если система не даёт: «О приложении» → три точки → «Разрешить ограниченные настройки».",
-                    "Turn on Ras4.Code in Accessibility. If the system won't allow it: App info → three dots → \"Allow restricted settings\"."),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
-                Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    tr(
+                        "Включите Ras4.Code в специальных возможностях. Если система не даёт: «О приложении» → три точки → «Разрешить ограниченные настройки».",
+                        "Turn on Ras4.Code in Accessibility. If the system won't allow it: App info → three dots → \"Allow restricted settings\".",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+                Column(
+                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedButton({
-                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
                     }) { Text(tr("Специальные возможности", "Accessibility")) }
-                    if (brain.phoneConnected) OutlinedButton({ brain.revokePhoneControl() }) { Text(tr("Забрать управление", "Take control back")) }
+                    if (brain.phoneConnected) {
+                        OutlinedButton({ brain.revokePhoneControl() }) {
+                            Text(tr("Забрать управление", "Take control back"))
+                        }
+                    }
                 }
             }
 
+            // ---- MargyT plugins ------------------------------------------------
+
             Section(tr("Плагины для MargyT", "Plugins for MargyT"))
-            Text(tr("Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись MargyCode, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
-                "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts MargyCode's signature, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works."),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
-            Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (brain.margytLinked) tr("Подключён", "Connected") else tr("Не подключён", "Not connected"), style = MaterialTheme.typography.bodyMedium)
-                if (brain.margytLinked) OutlinedButton({ brain.disconnectMargyt() }) { Text(tr("Отключить", "Disconnect")) }
-                else OutlinedButton({
-                    runCatching { pairLauncher.launch(brain.margytPairIntent()) }
-                        .onFailure { brain.margytPairFailed() }
-                }) { Text(tr("Подключить MargyT", "Connect MargyT")) }
+            Text(
+                tr(
+                    "Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись MargyCode, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
+                    "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts MargyCode's signature, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            Column(
+                Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    if (brain.margytLinked) tr("Подключён", "Connected") else tr("Не подключён", "Not connected"),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (brain.margytLinked) {
+                    OutlinedButton({ brain.disconnectMargyt() }) { Text(tr("Отключить", "Disconnect")) }
+                } else {
+                    OutlinedButton({
+                        runCatching { pairLauncher.launch(brain.margytPairIntent()) }
+                            .onFailure { brain.margytPairFailed() }
+                    }) { Text(tr("Подключить MargyT", "Connect MargyT")) }
+                }
             }
+
+            // ---- data ----------------------------------------------------------
 
             Section(tr("Данные", "Data"))
-            Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ brain.screens.add("config") }) { Text(tr("Настройки opencode (opencode.json)", "opencode settings (opencode.json)")) }
+            Column(
+                Modifier.padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton({ brain.screens.add("config") }) {
+                    Text(tr("Настройки opencode (opencode.json)", "opencode settings (opencode.json)"))
+                }
                 OutlinedButton({ brain.restart() }) { Text(tr("Перезапустить opencode", "Restart opencode")) }
-                OutlinedButton({ wipe = true }, enabled = brain.sessions.isNotEmpty()) { Text(tr("Удалить все чаты", "Delete every chat")) }
+                OutlinedButton({ wipeOpen = true }, enabled = brain.sessions.isNotEmpty()) {
+                    Text(tr("Удалить все чаты", "Delete every chat"))
+                }
             }
 
+            // ---- about ---------------------------------------------------------
+
             Section(tr("О приложении", "About"))
-            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier.padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Logo(44)
                     Column(Modifier.padding(start = 14.dp)) {
-                        Text("Ras4.Code ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(tr("Автор: Ras4 (ras4ek)", "By Ras4 (ras4ek)"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Ras4.Code ${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            tr("Автор: Ras4 (ras4ek)", "By Ras4 (ras4ek)"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                Text(tr("Внутри работает настоящий opencode 2.2.5 (MIT), собранный под Android на официальном Bun. Ключи и чаты хранятся только на телефоне.",
-                    "Inside runs real opencode 2.2.5 (MIT), built for Android on the official Bun. Keys and chats stay on the phone."),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(tr("Шрифт Rubik (OFL) · Исходники: github.com/ras4ek/Ras4-code", "Rubik font (OFL) · Sources: github.com/ras4ek/Ras4-code"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                Text(
+                    tr(
+                        "Внутри работает настоящий opencode 2.2.5 (MIT), собранный под Android на официальном Bun. Ключи и чаты хранятся только на телефоне.",
+                        "Inside runs real opencode 2.2.5 (MIT), built for Android on the official Bun. Keys and chats stay on the phone.",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    tr(
+                        "Шрифт Rubik (OFL) · Исходники: github.com/ras4ek/Ras4-code",
+                        "Rubik font (OFL) · Sources: github.com/ras4ek/Ras4-code",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton({ uri.openUri("https://github.com/ras4ek/Ras4-code") }) { Text("GitHub") }
                     TextButton({ uri.openUri("https://opencode.ai") }) { Text("opencode.ai") }
@@ -278,27 +487,33 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
         }
     }
 
-    if (wipe) AlertDialog(
-        onDismissRequest = { wipe = false },
-        title = { Text(tr("Удалить все чаты?", "Delete every chat?")) },
-        text = { Text(tr("Вернуть их будет нельзя.", "They can't be brought back.")) },
-        confirmButton = { TextButton({ brain.sessions.toList().forEach { brain.delete(it) }; wipe = false }) { Text(tr("Удалить", "Delete")) } },
-        dismissButton = { TextButton({ wipe = false }) { Text(tr("Отмена", "Cancel")) } },
-    )
+    if (wipeOpen) {
+        AlertDialog(
+            onDismissRequest = { wipeOpen = false },
+            title = { Text(tr("Удалить все чаты?", "Delete every chat?")) },
+            text = { Text(tr("Вернуть их будет нельзя.", "They can't be brought back.")) },
+            confirmButton = {
+                TextButton({
+                    brain.sessions.toList().forEach { brain.delete(it) }
+                    wipeOpen = false
+                }) { Text(tr("Удалить", "Delete")) }
+            },
+            dismissButton = { TextButton({ wipeOpen = false }) { Text(tr("Отмена", "Cancel")) } },
+        )
+    }
 }
 
 @Composable
-private fun ChoiceGrid(
-    rows: List<List<Triple<String, String, String>>>,
-    card: @Composable (String, String, String) -> Unit,
-) {
+private fun ChoiceGrid(items: List<Choice>, card: @Composable (Choice) -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        for (row in rows) {
+        for (row in items.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((v, label, sub) in row) Box(Modifier.weight(1f)) { card(v, label, sub) }
+                for (item in row) Box(Modifier.weight(1f)) { card(item) }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
         }
@@ -312,20 +527,40 @@ private fun ChoiceCard(label: String, sub: String, swatch: List<Color>, selected
     Surface(
         color = if (selected) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow,
         shape = shape,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClick = onClick),
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.5f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick),
     ) {
         Column(Modifier.padding(8.dp)) {
-            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(Brush.linearGradient(swatch)))
-            Text(
-                label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                modifier = Modifier.padding(top = 7.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.linearGradient(swatch)),
             )
             Text(
-                sub, style = MaterialTheme.typography.labelSmall,
+                label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                modifier = Modifier.padding(top = 7.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                sub,
+                style = MaterialTheme.typography.labelSmall,
                 color = if (selected) scheme.onPrimaryContainer.copy(alpha = 0.8f) else scheme.onSurfaceVariant,
-                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                minLines = 2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
     }

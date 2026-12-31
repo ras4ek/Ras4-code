@@ -1,7 +1,7 @@
 package com.ras4ek.ras4code.margyt
 
 import android.content.Context
-import android.os.Build
+import dalvik.system.DexClassLoader
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -10,79 +10,81 @@ import java.io.PrintStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.lang.reflect.InvocationTargetException
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import dalvik.system.DexClassLoader
 
 /**
- * Builds MargyT's .mtp plugins on the phone: ECJ compiles the Java sources against the
- * Android stubs and the plugin api, D8 turns the classes into classes.dex, and the result
- * is packed with manifest.json and an optional icon.png.
+ * Compiles MargyT `.mtp` plugins on the phone. The toolkit bundled in assets carries ECJ
+ * (the Eclipse Java compiler), D8 (the Android dexer), Android stubs and the plugin API.
+ * Java sources in the plugin folder are compiled against those, dexed, and packed with
+ * manifest.json and an optional icon.png into the final archive.
  */
 class PluginBuilder(private val context: Context) {
-    private val toolkit get() = File(context.filesDir, "toolkit")
-    private val lock = Any()
+    private val toolkitDir get() = File(context.filesDir, "toolkit")
+    private val buildLock = Any()
 
-    private fun assetDir() = toolkit
-
+    /** Unpacks the bundled compiler tools into private storage once per app update. */
     @Synchronized
     fun ensureToolkit(): File {
-        val dir = toolkit
+        val dir = toolkitDir
         dir.mkdirs()
-        val marker = File(dir, ".version")
-        val stamp = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
-        val assets = context.assets.list("toolkit").orEmpty().toList()
-        val present = listOf("d8.dex.jar", "ecj.dex.jar", "android-stubs.jar", "margyt-plugin-api.jar", "plugins.md")
-            .all { File(dir, it).isFile }
-        if (present && marker.takeIf { it.isFile }?.readText() == stamp) return dir
-        for (name in assets) {
-            if (name.contains('/')) continue
-            val out = File(dir, name)
+        val stampFile = File(dir, ".version")
+        val stamp = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
+        }.getOrDefault("")
+        val complete = TOOLKIT_FILES.all { File(dir, it).let { f -> f.isFile && f.length() > 0L } }
+        if (complete && stampFile.takeIf { it.isFile }?.readText() == stamp) return dir
+
+        val bundled = context.assets.list("toolkit").orEmpty()
+            .filter { !it.contains('/') }
+            .toSet() + TOOLKIT_FILES
+        for (name in bundled) {
+            val target = File(dir, name)
             runCatching {
                 context.assets.open("toolkit/$name").use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
+                    target.outputStream().use { output -> input.copyTo(output) }
                 }
+            }.onFailure {
+                // Keep a usable file already on disk; missing required ones are caught below.
+                if (name in TOOLKIT_FILES && (!target.isFile || target.length() == 0L)) throw it
             }
         }
-        // If assets.list returned nothing (some builds hide subfolders), copy the known files.
-        for (name in listOf("d8.dex.jar", "ecj.dex.jar", "android-stubs.jar", "margyt-plugin-api.jar", "plugins.md")) {
-            val out = File(dir, name)
-            if (!out.isFile || out.length() == 0L) {
-                context.assets.open("toolkit/$name").use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-        }
-        marker.writeText(stamp)
+        stampFile.writeText(stamp)
         return dir
     }
 
     fun docs(): String = File(ensureToolkit(), "plugins.md").readText()
 
+    /** Creates a minimal plugin project that can be compiled right away. */
     fun newPlugin(folder: File, id: String, name: String, description: String, author: String): String {
-        val clean = id.trim()
-        if (clean.isEmpty() || !clean.matches(Regex("[A-Za-z0-9._-]+"))) {
-            error("The plugin's id must be latin letters, digits, dots, dashes or underscores: $clean")
+        val cleanId = id.trim()
+        if (cleanId.isEmpty() || !cleanId.matches(Regex("[A-Za-z0-9._-]+"))) {
+            error("The plugin's id may use only latin letters, digits, dots, dashes and underscores: $cleanId")
         }
         val manifestFile = File(folder, "manifest.json")
         if (manifestFile.exists()) error("There's already a manifest.json in ${folder.absolutePath}")
-        val raw = clean.lowercase().replace(Regex("[^a-z0-9_]"), "_").ifEmpty { "plugin" }
-        val safe = if (raw[0].isDigit()) "p_$raw" else raw
-        val pkg = "com.ras4ek.plugins.$safe"
+
+        val baseName = cleanId.lowercase().replace(Regex("[^a-z0-9_]"), "_").ifEmpty { "plugin" }
+        val safeName = if (baseName.first().isDigit()) "p_$baseName" else baseName
+        val pkg = "com.ras4ek.plugins.$safeName"
         val entry = "$pkg.Plugin"
+
         folder.mkdirs()
         val manifest = JSONObject()
-            .put("id", clean)
-            .put("name", name.trim().ifEmpty { clean })
+            .put("id", cleanId)
+            .put("name", name.trim().ifEmpty { cleanId })
             .put("version", "1.0")
             .put("author", author.trim().ifEmpty { "ras4ek" })
             .put("description", description.trim().ifEmpty { "A MargyT plugin." })
             .put("entry", entry)
             .put("min_api", 1)
         manifestFile.writeText(manifest.toString(2) + "\n")
-        val javaFile = File(folder, "java/" + pkg.replace('.', '/') + "/Plugin.java")
-        javaFile.parentFile?.mkdirs()
-        javaFile.writeText(
+
+        val sourceFile = File(folder, "java/" + pkg.replace('.', '/') + "/Plugin.java")
+        sourceFile.parentFile?.mkdirs()
+        sourceFile.writeText(
             """
             package $pkg;
 
@@ -95,191 +97,240 @@ class PluginBuilder(private val context: Context) {
                     margyt().log("started");
                 }
             }
-            """.trimIndent() + "\n"
+            """.trimIndent() + "\n",
         )
         return "Created plugin folder ${folder.absolutePath}\n" +
             "Manifest: ${manifestFile.absolutePath}\n" +
-            "Java: ${javaFile.absolutePath}\n" +
+            "Java: ${sourceFile.absolutePath}\n" +
             "Edit the Java under java/, then call margyt_plugin_build with this folder."
     }
 
-    fun build(folder: File): String = synchronized(lock) {
+    /** Compiles [folder] into `margyt.<id>.mtp` next to its manifest and reports the outcome. */
+    fun build(folder: File): String = synchronized(buildLock) {
         val manifestFile = File(folder, "manifest.json")
         if (!manifestFile.isFile) error("There's no manifest.json in ${folder.absolutePath}")
         if (manifestFile.length() > 64 * 1024) error("manifest.json is larger than 64 KiB")
         val manifest = try {
             JSONObject(manifestFile.readText())
-        } catch (e: Exception) {
-            error("manifest.json doesn't parse: ${e.message}")
+        } catch (error: Exception) {
+            error("manifest.json doesn't parse: ${error.message}")
         }
-        fun required(key: String): String {
-            val v = manifest.optString(key).trim()
-            if (v.isEmpty()) error("manifest.json has no $key")
-            return v
+        fun need(key: String): String {
+            val value = manifest.optString(key).trim()
+            if (value.isEmpty()) error("manifest.json has no $key")
+            return value
         }
-        val id = required("id")
-        required("name")
-        required("version")
-        required("author")
-        val entry = required("entry")
-        val safeId = id.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val javaRoot = File(folder, "java")
-        val sources = javaRoot.walkTopDown().filter { it.isFile && it.extension == "java" }.toList()
-        if (sources.isEmpty()) error("There's no .java under ${javaRoot.absolutePath}")
+        val id = need("id")
+        need("name")
+        need("version")
+        need("author")
+        val entry = need("entry")
+        val fileId = id.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
-        val tools = ensureToolkit()
-        val ecjJar = File(tools, "ecj.dex.jar")
-        val d8Jar = File(tools, "d8.dex.jar")
-        val stubs = File(tools, "android-stubs.jar")
-        val api = File(tools, "margyt-plugin-api.jar")
-        val work = File(context.cacheDir, "plugin-build/$safeId")
+        val sourceRoot = File(folder, "java")
+        val sources = sourceRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "java" }
+            .sortedBy { it.absolutePath }
+            .toList()
+        if (sources.isEmpty()) error("There's no .java under ${sourceRoot.absolutePath}")
+
+        val toolkit = ensureToolkit()
+        val ecjJar = File(toolkit, "ecj.dex.jar")
+        val d8Jar = File(toolkit, "d8.dex.jar")
+        val stubs = File(toolkit, "android-stubs.jar")
+        val apiJar = File(toolkit, "margyt-plugin-api.jar")
+
+        val work = File(context.cacheDir, "plugin-build/$fileId")
         work.deleteRecursively()
-        val classes = File(work, "classes").apply { mkdirs() }
+        val classesDir = File(work, "classes").apply { mkdirs() }
         val dexDir = File(work, "dex").apply { mkdirs() }
 
-        // ECJ
-        val ecjOpt = File(context.codeCacheDir, "ecj").apply { mkdirs() }
-        val ecjLoader = DexClassLoader(ecjJar.absolutePath, ecjOpt.absolutePath, null, javaClass.classLoader)
-        val ecjArgs = mutableListOf(
-            "-1.8", "-bootclasspath", stubs.absolutePath, "-classpath", api.absolutePath,
-            "-d", classes.absolutePath, "-nowarn", "-proc:none", "-encoding", "UTF-8",
+        // 1. Compile the Java sources with ECJ against the Android stubs and plugin API.
+        val ecjLoader = DexClassLoader(
+            ecjJar.absolutePath,
+            File(context.codeCacheDir, "ecj").apply { mkdirs() }.absolutePath,
+            null,
+            javaClass.classLoader,
         )
-        for (s in sources) ecjArgs.add(s.absolutePath)
-        val (compiled, compilerOut) = runEcj(ecjLoader, ecjArgs.toTypedArray())
+        val ecjArgs = arrayOf(
+            "-1.8",
+            "-bootclasspath", stubs.absolutePath,
+            "-classpath", apiJar.absolutePath,
+            "-d", classesDir.absolutePath,
+            "-nowarn", "-proc:none", "-encoding", "UTF-8",
+            *sources.map { it.absolutePath }.toTypedArray(),
+        )
+        val (compiled, compilerOutput) = compileWithEcj(ecjLoader, ecjArgs)
         if (!compiled) {
-            val text = compilerOut.trim().ifEmpty { "javac failed without a message" }
-            error("Compilation failed:\n" + text.take(12_000))
+            val details = compilerOutput.trim().ifEmpty { "the compiler stopped without a message" }
+            error("Compilation failed:\n" + details.take(12_000))
         }
 
-        val entryClass = File(classes, entry.replace('.', '/') + ".class")
-        if (!entryClass.isFile) error("The manifest's entry, $entry, isn't a class compiled from java/.")
+        val entryClass = File(classesDir, entry.replace('.', '/') + ".class")
+        if (!entryClass.isFile) {
+            error("The manifest's entry, $entry, isn't a class compiled from java/.")
+        }
 
-        // Pack class files into a jar for D8.
+        // 2. Collect the compiled classes into a jar for D8.
         val inputJar = File(work, "plugin.jar")
-        val base = classes.toPath()
-        java.util.jar.JarOutputStream(FileOutputStream(inputJar)).use { jos ->
-            for (f in classes.walkTopDown().filter { it.isFile && it.extension == "class" }) {
-                val rel = base.relativize(f.toPath()).toString().replace(File.separatorChar, '/')
-                jos.putNextEntry(java.util.jar.JarEntry(rel))
-                f.inputStream().use { it.copyTo(jos) }
-                jos.closeEntry()
+        val classRoot = classesDir.toPath()
+        JarOutputStream(FileOutputStream(inputJar)).use { jar ->
+            val classFiles = classesDir.walkTopDown()
+                .filter { it.isFile && it.extension == "class" }
+                .sortedBy { it.absolutePath }
+            for (classFile in classFiles) {
+                val relative = classRoot.relativize(classFile.toPath()).toString()
+                    .replace(File.separatorChar, '/')
+                jar.putNextEntry(JarEntry(relative))
+                classFile.inputStream().use { it.copyTo(jar) }
+                jar.closeEntry()
             }
         }
 
-        // D8
-        val d8Opt = File(context.codeCacheDir, "d8").apply { mkdirs() }
-        val d8Loader = DexClassLoader(d8Jar.absolutePath, d8Opt.absolutePath, null, javaClass.classLoader)
-        val d8Args = arrayOf(
-            "--release", "--min-api", "28",
-            "--lib", stubs.absolutePath,
-            "--classpath", api.absolutePath,
-            "--output", dexDir.absolutePath,
-            inputJar.absolutePath,
+        // 3. Turn the classes into classes.dex with D8.
+        val d8Loader = DexClassLoader(
+            d8Jar.absolutePath,
+            File(context.codeCacheDir, "d8").apply { mkdirs() }.absolutePath,
+            null,
+            javaClass.classLoader,
         )
-        val d8Out = runD8(d8Loader, d8Args)
-        val dex = File(dexDir, "classes.dex")
-        if (!dex.isFile) {
-            error("D8 didn't produce classes.dex." + if (d8Out.isNotBlank()) "\n" + d8Out.trim().take(4000) else "")
+        val d8Log = runD8(
+            d8Loader,
+            arrayOf(
+                "--release",
+                "--min-api", "28",
+                "--lib", stubs.absolutePath,
+                "--classpath", apiJar.absolutePath,
+                "--output", dexDir.absolutePath,
+                inputJar.absolutePath,
+            ),
+        )
+        val dexFile = File(dexDir, "classes.dex")
+        if (!dexFile.isFile) {
+            val suffix = if (d8Log.isNotBlank()) "\n" + d8Log.trim().take(4000) else ""
+            error("D8 didn't produce classes.dex.$suffix")
         }
-        if (dex.length() > 16L * 1024 * 1024) error("classes.dex is larger than 16 MiB")
+        if (dexFile.length() > 16L * 1024 * 1024) error("classes.dex is larger than 16 MiB")
 
-        val icon = File(folder, "icon.png")
-        if (icon.isFile && icon.length() > 1024 * 1024) error("icon.png is larger than 1 MiB")
-        val outFile = File(folder, "margyt.$safeId.mtp")
-        ZipOutputStream(FileOutputStream(outFile)).use { zip ->
-            fun add(name: String, bytes: ByteArray) {
+        val iconFile = File(folder, "icon.png")
+        if (iconFile.isFile && iconFile.length() > 1024 * 1024) error("icon.png is larger than 1 MiB")
+
+        // 4. Pack manifest, dex and optional icon into the .mtp archive.
+        val archive = File(folder, "margyt.$fileId.mtp")
+        ZipOutputStream(FileOutputStream(archive)).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            add("manifest.json", manifestFile.readBytes())
-            add("classes.dex", dex.readBytes())
-            if (icon.isFile) add("icon.png", icon.readBytes())
+            put("manifest.json", manifestFile.readBytes())
+            put("classes.dex", dexFile.readBytes())
+            if (iconFile.isFile) put("icon.png", iconFile.readBytes())
         }
-        "Built ${outFile.absolutePath} (${outFile.length()} bytes).\n" +
-            (if (d8Out.isNotBlank()) d8Out.trim().take(2000) + "\n" else "")
+        val notes = if (d8Log.isNotBlank()) d8Log.trim().take(2000) + "\n" else ""
+        "Built ${archive.absolutePath} (${archive.length()} bytes).\n$notes"
     }
 
-    private fun runEcj(loader: ClassLoader, args: Array<String>): Pair<Boolean, String> {
-        val cls = loader.loadClass("org.eclipse.jdt.internal.compiler.batch.Main")
-        val arrayClass = Class.forName("[Ljava.lang.String;")
-        val compile = cls.getMethod("compile", arrayClass)
-        val writerCtor = cls.constructors.firstOrNull {
-            it.parameterTypes.size == 3 && it.parameterTypes[2] == Boolean::class.javaPrimitiveType &&
-                it.parameterTypes[0] == PrintWriter::class.java && it.parameterTypes[1] == PrintWriter::class.java
+    private fun compileWithEcj(loader: ClassLoader, args: Array<String>): Pair<Boolean, String> {
+        val mainClass = loader.loadClass("org.eclipse.jdt.internal.compiler.batch.Main")
+        val stringArray = Class.forName("[Ljava.lang.String;")
+        val compile = mainClass.getMethod("compile", stringArray)
+        val writers = mainClass.constructors.firstOrNull { ctor ->
+            val types = ctor.parameterTypes
+            types.size == 3 &&
+                types[0] == PrintWriter::class.java &&
+                types[1] == PrintWriter::class.java &&
+                types[2] == Boolean::class.javaPrimitiveType
         }
-        val streamCtor = cls.constructors.firstOrNull {
-            it.parameterTypes.size == 3 && it.parameterTypes[2] == Boolean::class.javaPrimitiveType &&
-                it.parameterTypes[0] == PrintStream::class.java && it.parameterTypes[1] == PrintStream::class.java
+        val streams = mainClass.constructors.firstOrNull { ctor ->
+            val types = ctor.parameterTypes
+            types.size == 3 &&
+                types[0] == PrintStream::class.java &&
+                types[1] == PrintStream::class.java &&
+                types[2] == Boolean::class.javaPrimitiveType
         }
-        if (writerCtor != null) {
-            val sw = StringWriter()
-            val pw = PrintWriter(sw, true)
-            val main = writerCtor.newInstance(pw, pw, false)
+        if (writers != null) {
+            val buffer = StringWriter()
+            val writer = PrintWriter(buffer, true)
+            val compiler = writers.newInstance(writer, writer, false)
             val ok = try {
-                compile.invoke(main, args as Any) as? Boolean ?: false
-            } catch (e: InvocationTargetException) {
-                sw.write("\n" + (e.cause?.toString() ?: e.toString()))
+                compile.invoke(compiler, args as Any) as? Boolean ?: false
+            } catch (error: InvocationTargetException) {
+                buffer.write("\n" + (error.cause?.toString() ?: error.toString()))
                 false
-            } catch (e: Throwable) {
-                sw.write("\n" + (e.toString()))
+            } catch (error: Throwable) {
+                buffer.write("\n" + error.toString())
                 false
             } finally {
-                pw.flush()
+                writer.flush()
             }
-            return ok to sw.toString()
+            return ok to buffer.toString()
         }
-        if (streamCtor != null) {
-            val outBytes = ByteArrayOutputStream()
-            val errBytes = ByteArrayOutputStream()
-            val out = PrintStream(outBytes, true, "UTF-8")
-            val err = PrintStream(errBytes, true, "UTF-8")
-            val main = streamCtor.newInstance(out, err, false)
+        if (streams != null) {
+            val outBuffer = ByteArrayOutputStream()
+            val errBuffer = ByteArrayOutputStream()
+            val out = PrintStream(outBuffer, true, "UTF-8")
+            val err = PrintStream(errBuffer, true, "UTF-8")
+            val compiler = streams.newInstance(out, err, false)
             val ok = try {
-                compile.invoke(main, args as Any) as? Boolean ?: false
-            } catch (e: InvocationTargetException) {
-                err.println(e.cause?.toString() ?: e.toString())
+                compile.invoke(compiler, args as Any) as? Boolean ?: false
+            } catch (error: InvocationTargetException) {
+                err.println(error.cause?.toString() ?: error.toString())
                 false
-            } catch (e: Throwable) {
-                err.println(e.toString())
+            } catch (error: Throwable) {
+                err.println(error.toString())
                 false
             } finally {
                 out.flush()
                 err.flush()
             }
-            return ok to (outBytes.toString("UTF-8") + errBytes.toString("UTF-8"))
+            return ok to (outBuffer.toString("UTF-8") + errBuffer.toString("UTF-8"))
         }
-        error("The compiler's Main class has no usable constructor.")
+        error("The bundled compiler has no usable entry point.")
     }
 
     private fun runD8(loader: ClassLoader, args: Array<String>): String {
-        val cls = loader.loadClass("com.android.tools.r8.D8")
-        val main = cls.getMethod("main", Class.forName("[Ljava.lang.String;"))
+        val mainClass = loader.loadClass("com.android.tools.r8.D8")
+        val main = mainClass.getMethod("main", Class.forName("[Ljava.lang.String;"))
         val oldOut = System.out
         val oldErr = System.err
-        val outBytes = ByteArrayOutputStream()
-        val errBytes = ByteArrayOutputStream()
-        val out = PrintStream(outBytes, true, "UTF-8")
-        val err = PrintStream(errBytes, true, "UTF-8")
+        val outBuffer = ByteArrayOutputStream()
+        val errBuffer = ByteArrayOutputStream()
+        val out = PrintStream(outBuffer, true, "UTF-8")
+        val err = PrintStream(errBuffer, true, "UTF-8")
         System.setOut(out)
         System.setErr(err)
         var failure: Throwable? = null
         try {
             main.invoke(null, args as Any)
-        } catch (e: InvocationTargetException) {
-            failure = e.cause ?: e
-        } catch (e: Throwable) {
-            failure = e
+        } catch (error: InvocationTargetException) {
+            failure = error.cause ?: error
+        } catch (error: Throwable) {
+            failure = error
         } finally {
             out.flush()
             err.flush()
             System.setOut(oldOut)
             System.setErr(oldErr)
         }
-        val text = (outBytes.toString("UTF-8") + errBytes.toString("UTF-8")).trim()
+        val output = (outBuffer.toString("UTF-8") + errBuffer.toString("UTF-8")).trim()
         if (failure != null) {
-            error("D8 failed:\n" + listOf(text, failure.message ?: failure.toString()).filter { it.isNotBlank() }.joinToString("\n").take(8000))
+            val details = listOf(output, failure.message ?: failure.toString())
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .take(8000)
+            error("D8 failed:\n$details")
         }
-        return text
+        return output
+    }
+
+    companion object {
+        private val TOOLKIT_FILES = listOf(
+            "d8.dex.jar",
+            "ecj.dex.jar",
+            "android-stubs.jar",
+            "margyt-plugin-api.jar",
+            "plugins.md",
+        )
     }
 }
