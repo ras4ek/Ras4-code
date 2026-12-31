@@ -5,4 +5,4 @@ running TikTok with `margyt_*` tools. MargyT isn't connected right now. Still, `
 and `margyt_plugin_build` work offline: you can write a plugin and build its `.mtp`, then tell the
 person to install it in TikTok -> Settings -> MargyT -> Plugins -> Install a plugin. Live tools
 need a MargyT build that accepts Ras4.Code, paired in Settings -> Plugins for MargyT. Official
-MargyT only accepts the original MargyCode signature, so live pairing with it won't work.
+MargyT only accepts the signature of its official build, so live pairing with it won't work.

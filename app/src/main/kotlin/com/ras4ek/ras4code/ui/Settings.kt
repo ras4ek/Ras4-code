@@ -399,8 +399,8 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
             Section(tr("Плагины для MargyT", "Plugins for MargyT"))
             Text(
                 tr(
-                    "Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись MargyCode, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
-                    "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts MargyCode's signature, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works.",
+                    "Плагины .mtp собираются на телефоне и без подключения. Живое подключение к официальному MargyT не работает: он принимает только подпись своей официальной сборки, а у Ras4.Code своя подпись и пакет. Сборка .mtp и установка вручную в TikTok → Настройки → MargyT → Плагины работают.",
+                    "Plugins (.mtp) are built on the phone without a connection. Live pairing with official MargyT won't work: it only accepts the signature of its official build, while Ras4.Code has its own package and signing key. Building .mtp and installing it by hand in TikTok → Settings → MargyT → Plugins works.",
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

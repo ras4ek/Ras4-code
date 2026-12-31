@@ -306,8 +306,8 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     fun margytPairFailed() {
         notice = tr(
-            "MargyT не подключился. Официальный MargyT принимает только подпись MargyCode, поэтому живое подключение с Ras4.Code не работает; плагины .mtp всё равно собираются на телефоне и ставятся вручную.",
-            "MargyT didn't pair. Official MargyT only accepts MargyCode's signature, so live pairing with Ras4.Code won't work; .mtp plugins are still built on the phone and installed by hand.",
+            "MargyT не подключился. Официальный MargyT принимает только подпись своей официальной сборки, поэтому живое подключение с Ras4.Code не работает; плагины .mtp всё равно собираются на телефоне и ставятся вручную.",
+            "MargyT didn't pair. Official MargyT only accepts the signature of its official build, so live pairing with Ras4.Code won't work; .mtp plugins are still built on the phone and installed by hand.",
         )
     }
 

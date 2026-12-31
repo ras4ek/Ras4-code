@@ -37,8 +37,8 @@ class MargytTools(
         if (!link.linked) {
             return McpResult.text(
                 tr(
-                    "MargyT не подключён. Официальный MargyT принимает только подпись MargyCode, поэтому живое подключение с Ras4.Code не работает; сборка .mtp работает без него.",
-                    "MargyT isn't connected. Official MargyT only accepts MargyCode's signature, so live pairing with Ras4.Code won't work; building .mtp still works offline.",
+                    "MargyT не подключён. Официальный MargyT принимает только подпись своей официальной сборки, поэтому живое подключение с Ras4.Code не работает; сборка .mtp работает без него.",
+                    "MargyT isn't connected. Official MargyT only accepts the signature of its official build, so live pairing with Ras4.Code won't work; building .mtp still works offline.",
                 ),
                 true,
             )

@@ -1,6 +1,6 @@
 ## MargyT plugins
 
-MargyT is a TikTok mod by Narezany. The `margyt_*` tools write, build and test plugins for it right
+MargyT is a TikTok mod. The `margyt_*` tools write, build and test plugins for it right
 on the phone. When asked for a plugin:
 
 1. Read `margyt_docs` once. Plugins are Java, compiled here on the phone. Java 8 syntax. There's
@@ -17,7 +17,7 @@ on the phone. When asked for a plugin:
    the log. Not done until it's been seen working. If something needs a fresh start, `margyt_restart`.
 
 The person paired MargyT in Settings -> Plugins for MargyT, so live tools reach into the running
-TikTok. Official MargyT only accepts the original MargyCode signature, so if a live tool says MargyT
+TikTok. Official MargyT only accepts the signature of its official build, so if a live tool says MargyT
 isn't connected, say so plainly and fall back to building the `.mtp` for manual install.
 
 Pressing and looking at TikTok's screen (`margyt_tap`, `margyt_swipe`, `margyt_type`, `margyt_back`,
