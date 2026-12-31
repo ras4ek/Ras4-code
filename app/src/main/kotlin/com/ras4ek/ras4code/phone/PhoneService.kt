@@ -16,6 +16,10 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.BatteryManager
+import android.provider.AlarmClock
+import android.speech.tts.TextToSpeech
+import android.view.KeyEvent
+import java.util.Locale
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -65,6 +69,10 @@ class PhoneService : AccessibilityService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         if (torchOn) runCatching { torch(false) }
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
+        ttsReady = false
         removePill()
         super.onDestroy()
     }
@@ -415,6 +423,106 @@ class PhoneService : AccessibilityService() {
             }
             else -> "Unknown action \"$action\". Use get or set."
         }
+    }
+
+    // ---- media, timers, sharing, speech, notification access ----------------
+
+    fun media(action: String): String {
+        val manager = getSystemService(AudioManager::class.java) ?: return "No audio service."
+        val key = when (action.trim().lowercase(Locale.US)) {
+            "play_pause", "play-pause", "toggle" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "next", "skip_next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return "Unknown media action \"$action\". Use play_pause, play, pause, next, previous or stop."
+        }
+        return runCatching {
+            manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+            "Media: $action sent."
+        }.getOrElse { "Couldn't control media: ${it.message ?: it}" }
+    }
+
+    fun alarmTimer(action: String, seconds: Int, hour: Int, minute: Int, label: String): String {
+        val kind = action.trim().lowercase(Locale.US)
+        val intent = when (kind) {
+            "timer" -> {
+                if (seconds <= 0) return "Seconds must be greater than zero for a timer."
+                Intent(AlarmClock.ACTION_SET_TIMER)
+                    .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Ras4.Code" })
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            }
+            "alarm" -> {
+                if (hour !in 0..23 || minute !in 0..59) return "Set hour 0-23 and minute 0-59 for an alarm."
+                Intent(AlarmClock.ACTION_SET_ALARM)
+                    .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Ras4.Code" })
+                    .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            }
+            "show" -> Intent(AlarmClock.ACTION_SHOW_ALARMS)
+            else -> return "Unknown action \"$action\". Use timer, alarm or show."
+        }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            startActivity(intent)
+            when (kind) {
+                "timer" -> "Timer set for $seconds s."
+                "alarm" -> "Alarm set for ${String.format(Locale.US, "%02d:%02d", hour, minute)}."
+                else -> "Opened alarms."
+            }
+        }.getOrElse { "Couldn't set it: ${it.message ?: it}" }
+    }
+
+    fun shareText(text: String): String {
+        if (text.isBlank()) return "No text to share."
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        return runCatching {
+            startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "Opened the share sheet."
+        }.getOrElse { "Couldn't open sharing: ${it.message ?: it}" }
+    }
+
+    @Volatile
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+
+    fun speak(text: String, stop: Boolean): String {
+        if (stop) {
+            runCatching { tts?.stop() }
+            return "Stopped speaking."
+        }
+        if (text.isBlank()) return "No text to say."
+        var engine = tts
+        if (engine == null) {
+            val latch = CountDownLatch(1)
+            val created = TextToSpeech(applicationContext) { status ->
+                ttsReady = status == TextToSpeech.SUCCESS
+                latch.countDown()
+            }
+            tts = created
+            engine = created
+            try {
+                latch.await(5, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            if (ttsReady) runCatching { created.setLanguage(Locale.getDefault()) }
+        }
+        val active = engine ?: return "Text-to-speech isn't available on this phone."
+        if (!ttsReady) return "Text-to-speech isn't available on this phone."
+        val result = active.speak(text.take(4000), TextToSpeech.QUEUE_FLUSH, null, "ras4-${System.currentTimeMillis()}")
+        return if (result == TextToSpeech.SUCCESS) "Speaking." else "Text-to-speech failed."
+    }
+
+    fun openNotificationAccess(): String = try {
+        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        "Открыл настройки доступа к уведомлениям."
+    } catch (e: Throwable) {
+        "Не удалось открыть настройки: ${e.message ?: e}"
     }
 
     // ---- apps, links, screenshots, APKs -------------------------------------

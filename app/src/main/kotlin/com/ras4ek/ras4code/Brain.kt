@@ -4,9 +4,11 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.content.ContentValues
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.compose.runtime.getValue
@@ -41,17 +43,25 @@ import com.ras4ek.ras4code.phone.PhoneControl
 import com.ras4ek.ras4code.phone.PhoneService
 import com.ras4ek.ras4code.phone.PhoneTools
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Ras4.Code's brain: the one place that talks to opencode, keeps the phone-friendly state
@@ -113,6 +123,37 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     /** Errors from actions (sending, connecting), shown once. */
     var notice by mutableStateOf<String?>(null)
+
+    /** A question the AI asked with chat_ask, waiting for the person to tap an option. */
+    class PendingQuestion(val question: String, val options: List<String>)
+    var pendingQuestion by mutableStateOf<PendingQuestion?>(null)
+        private set
+    private var questionReply: CompletableDeferred<String?>? = null
+
+    /** Shows a question dialog and waits for the answer; null means cancelled or timed out. */
+    suspend fun askPerson(question: String, options: List<String>, timeoutSec: Long): String? {
+        val reply = CompletableDeferred<String?>()
+        withContext(Dispatchers.Main) {
+            questionReply?.complete(null)
+            questionReply = reply
+            pendingQuestion = PendingQuestion(question.trim(), options)
+        }
+        return try {
+            withTimeoutOrNull(timeoutSec.coerceIn(5, 600) * 1000L) { reply.await() }
+        } finally {
+            withContext(Dispatchers.Main) {
+                if (questionReply === reply) {
+                    questionReply = null
+                    pendingQuestion = null
+                }
+            }
+        }
+    }
+
+    fun answerQuestion(answer: String?) {
+        pendingQuestion = null
+        questionReply?.complete(answer?.trim()?.takeIf { it.isNotEmpty() })
+    }
 
     val screens = mutableStateListOf<String>()
     var shared by mutableStateOf<Pair<String, List<String>>?>(null)
@@ -1028,6 +1069,150 @@ class Brain(app: Application) : AndroidViewModel(app) {
         refreshPrompt()
     }
 
+    /** Full-text search in past chats (up to 60 most recent, newest first). */
+    suspend fun searchChats(query: String, limit: Int): String = withContext(Dispatchers.IO) {
+        val needle = query.trim()
+        if (needle.isEmpty()) return@withContext "Пустой запрос."
+        if (!ready) return@withContext "opencode ещё не запущен."
+        runCatching { loadSessions() }
+        val matches = mutableListOf<String>()
+        var scanned = 0
+        val started = System.currentTimeMillis()
+        val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+        for (s in sessions.take(60)) {
+            if (matches.size >= limit || System.currentTimeMillis() - started > 12_000) break
+            val raw = runCatching {
+                api.get("/api/session/${s.id}/message?limit=200").optJSONArray("data").objects()
+            }.getOrNull() ?: continue
+            scanned++
+            for (o in raw) {
+                val m = Message.from(o) ?: continue
+                val body = buildString {
+                    if (m.text.isNotBlank()) append(m.text)
+                    for (p in m.parts) {
+                        if (p is Part.Text && p.text.isNotBlank()) {
+                            if (isNotEmpty()) append('\n')
+                            append(p.text)
+                        }
+                    }
+                }
+                val at = body.indexOf(needle, ignoreCase = true)
+                if (at < 0) continue
+                val from = (at - 90).coerceAtLeast(0)
+                val to = (at + needle.length + 160).coerceAtMost(body.length)
+                val snippet = body.substring(from, to).replace(Regex("\\s+"), " ").trim()
+                val who = if (m.user) "человек" else "ИИ"
+                val date = if (s.updated > 0) dateFormat.format(Date(s.updated)) else ""
+                matches += "• «${s.title.ifBlank { "Без названия" }}»${if (date.isNotEmpty()) " ($date)" else ""}, $who: …$snippet…"
+                if (matches.size >= limit) break
+            }
+        }
+        if (matches.isEmpty()) {
+            "Ничего не нашлось по запросу «$needle» (проверено чатов: $scanned)."
+        } else {
+            "Нашёл (${matches.size}):\n" + matches.joinToString("\n")
+        }
+    }
+
+    // ---- logs export ----
+
+    private fun tailText(file: File, maxBytes: Int): String? {
+        if (!file.isFile) return null
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val len = raf.length()
+                if (len <= 0L) return@use ""
+                val start = (len - maxBytes).coerceAtLeast(0L)
+                raf.seek(start)
+                val buf = ByteArray((len - start).toInt())
+                raf.readFully(buf)
+                String(buf, Charsets.UTF_8)
+            }
+        }.getOrNull()
+    }
+
+    private fun addZipText(zip: ZipOutputStream, name: String, text: String) {
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(text.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+
+    private fun addZipTail(zip: ZipOutputStream, name: String, file: File, maxBytes: Int) {
+        val text = tailText(file, maxBytes) ?: return
+        addZipText(zip, name, text)
+    }
+
+    /** Packs engine logs and basic device info into Downloads/Ras4.Code/ without keys or settings. */
+    suspend fun exportLogs(): String = withContext(Dispatchers.IO) {
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+        val name = "Ras4.Code-logs-$stamp.zip"
+        val temp = File(ctx.cacheDir, "logs-export.zip")
+        runCatching { temp.delete() }
+        ZipOutputStream(temp.outputStream().buffered()).use { zip ->
+            val info = buildString {
+                appendLine("Ras4.Code ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
+                appendLine("Engine running: ${engine.running}; error: ${engineError ?: "none"}")
+                appendLine("Linux: installed=${linux.installed}, enabled=${prefs.linux}, active=$linuxActive")
+                appendLine("Phone control: enabled=${prefs.phoneControl}, service connected=$phoneConnected")
+                appendLine("Local model port: ${local.port}")
+                appendLine("Chats: ${sessions.size}; memory entries: ${memoryText().lines().count { it.isNotBlank() }}")
+                appendLine("Workspace: ${folder().absolutePath}")
+                appendLine("Exported at: ${Date()}")
+            }
+            addZipText(zip, "info.txt", info)
+            addZipTail(zip, "opencode.log", engine.log, 600_000)
+            addZipTail(zip, "llama.log", local.log, 400_000)
+            addZipTail(zip, "claude-usage.log", File(engine.home, "claude-usage.log"), 200_000)
+            var added = 0
+            val logDirs = listOf(
+                File(engine.home, ".local/share/opencode/log"),
+                File(engine.home, ".local/state/opencode/log"),
+            )
+            for (dir in logDirs) {
+                val files = dir.listFiles().orEmpty()
+                    .filter { it.isFile && it.length() > 0 }
+                    .sortedByDescending { it.lastModified() }
+                for (f in files) {
+                    if (added >= 12) break
+                    addZipTail(zip, "opencode/${f.name}", f, 300_000)
+                    added++
+                }
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Ras4.Code")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error(tr("Хранилище недоступно", "Storage isn't available"))
+                try {
+                    resolver.openOutputStream(uri)!!.use { out ->
+                        temp.inputStream().use { it.copyTo(out) }
+                    }
+                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                } catch (e: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Ras4.Code")
+                if (!dir.isDirectory && !dir.mkdirs()) error(tr("Нет доступа к Downloads", "No access to Downloads"))
+                temp.copyTo(File(dir, name), overwrite = true)
+            }
+        } finally {
+            runCatching { temp.delete() }
+        }
+        "Downloads/Ras4.Code/$name"
+    }
+
     /** What the model is told about Ras4.Code, kept apart from the person's own AGENTS.md. */
     private fun writePrompt() {
         promptFile.parentFile?.mkdirs()
@@ -1040,7 +1225,10 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 if (memory.isNotEmpty()) {
                     "\n\n## Что ты помнишь о человеке\n" +
                         "Это твоя долговременная память из прошлых чатов. Учитывай её; " +
-                        "новые важные факты сохраняй через memory_save, лишнее удаляй через memory_delete.\n\n" +
+                        "новые важные факты сохраняй через memory_save, лишнее удаляй через memory_delete. " +
+                        "Если чат становится очень длинным, кратко сохрани в память самое важное " +
+                        "(без паролей и ключей) и предложи человеку начать новый чат; старые детали " +
+                        "можно найти через chat_search.\n\n" +
                         memory + "\n"
                 } else "",
         )

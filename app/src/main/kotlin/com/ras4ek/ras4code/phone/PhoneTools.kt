@@ -294,6 +294,109 @@ class PhoneTools {
         },
 
         McpTool(
+            "notifications",
+            tr(
+                "Прочитать активные уведомления на телефоне: приложение, время, заголовок и текст. Нужен доступ к уведомлениям (включается в настройках Android или кнопкой в настройках Ras4.Code). Требует доступ к телефону.",
+                "Read active notifications on the phone: app, time, title and text. Needs notification access (enabled in Android settings or with the button in Ras4.Code settings). Needs phone control.",
+            ),
+            schema(),
+        ) { args ->
+            act(args) { service ->
+                if (!NotifService.connected()) {
+                    service.openNotificationAccess()
+                    McpResult.text(
+                        tr(
+                            "Доступ к уведомлениям выключен. Я открыл настройки — попросите человека включить Ras4.Code в списке «Доступ к уведомлениям» и повторите.",
+                            "Notification access is off. I opened the settings — ask the person to turn on Ras4.Code under \"Notification access\" and try again.",
+                        ),
+                        true,
+                    )
+                } else {
+                    McpResult.text(NotifService.list())
+                }
+            }
+        },
+
+        McpTool(
+            "media",
+            tr(
+                "Управление воспроизведением музыки/видео: play_pause, play, pause, next, previous, stop. Требует доступ к телефону.",
+                "Control media playback: play_pause, play, pause, next, previous, stop. Needs phone control.",
+            ),
+            schema(listOf("action"),
+                "action" to stringProp("Media action.", listOf("play_pause", "play", "pause", "next", "previous", "stop")),
+            ),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.media(args.optString("action"))
+                McpResult.text(reply, reply.startsWith("Unknown") || reply.startsWith("Couldn't") || reply.startsWith("No audio"))
+            }
+        },
+
+        McpTool(
+            "alarm",
+            tr(
+                "Поставить таймер или будильник, либо открыть список будильников. Для таймера укажите seconds, для будильника — hour и minute (0–23 / 0–59), label по желанию. Требует доступ к телефону.",
+                "Set a timer or an alarm, or open the alarm list. For a timer pass seconds; for an alarm pass hour and minute (0–23 / 0–59), optional label. Needs phone control.",
+            ),
+            schema(listOf("action"),
+                "action" to stringProp("timer, alarm or show.", listOf("timer", "alarm", "show")),
+                "seconds" to intProp("Timer length in seconds (for action=timer)."),
+                "hour" to intProp("Alarm hour 0–23 (for action=alarm)."),
+                "minute" to intProp("Alarm minute 0–59 (for action=alarm)."),
+                "label" to stringProp("Optional label shown on the timer/alarm."),
+            ),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.alarmTimer(
+                    args.optString("action"),
+                    args.optInt("seconds", 0),
+                    args.optInt("hour", -1),
+                    args.optInt("minute", -1),
+                    args.optString("label"),
+                )
+                McpResult.text(reply, reply.startsWith("Unknown") || reply.startsWith("Couldn't") || reply.contains("must be") || reply.contains("Set hour"))
+            }
+        },
+
+        McpTool(
+            "share",
+            tr(
+                "Открыть системное меню «Поделиться» с текстом, чтобы человек отправил его в другое приложение. Требует доступ к телефону.",
+                "Open the system share sheet with text so the person can send it to another app. Needs phone control.",
+            ),
+            schema(listOf("text"), "text" to stringProp("Text to share.")),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.shareText(args.optString("text"))
+                McpResult.text(reply, reply.startsWith("Couldn't") || reply.startsWith("No text"))
+            }
+        },
+
+        McpTool(
+            "say",
+            tr(
+                "Озвучить текст вслух через синтезатор речи телефона. stop=true останавливает речь. Требует доступ к телефону.",
+                "Speak text aloud with the phone's text-to-speech. stop=true stops speaking. Needs phone control.",
+            ),
+            schema(emptyList(),
+                "text" to stringProp("Text to say."),
+                "stop" to boolProp("Stop speaking instead."),
+            ),
+        ) { args ->
+            act(args) { service ->
+                val stop = args.optBoolean("stop", false)
+                val text = args.optString("text")
+                if (!stop && text.isBlank()) {
+                    McpResult.text("No text to say.", true)
+                } else {
+                    val reply = service.speak(text, stop)
+                    McpResult.text(reply, reply.startsWith("Text-to-speech") || reply.startsWith("No text"))
+                }
+            }
+        },
+
+        McpTool(
             "install_apk",
             tr(
                 "Установить apk, который вы собрали, по пути на телефоне. Android попросит человека подтвердить; пусть нажмёт «Установить» (или вы через phone_tap_text). Требует доступ к телефону.",

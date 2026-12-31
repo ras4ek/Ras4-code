@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -349,6 +350,7 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     if (picker) ModelSheet(brain) { picker = false }
     viewing?.let { file -> FileViewerDialog(file) { viewing = null } }
     Asks(brain)
+    QuestionDialog(brain)
     brain.notice?.let { message ->
         AlertDialog(
             onDismissRequest = { brain.notice = null },
@@ -1138,6 +1140,56 @@ private fun ThinkingChip(brain: Brain) {
 }
 
 /** opencode asking before a tool runs, or a question the model put as a form. */
+@Composable
+private fun QuestionDialog(brain: Brain) {
+    val question = brain.pendingQuestion ?: return
+    var custom by remember(question) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { brain.answerQuestion(null) },
+        title = { Text(tr("Вопрос от ИИ", "Question from the AI")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(question.question)
+                if (question.options.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    for (option in question.options) {
+                        OutlinedButton(
+                            onClick = { brain.answerQuestion(option) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                        ) {
+                            Text(option, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                TextField(
+                    value = custom,
+                    onValueChange = { custom = it },
+                    placeholder = {
+                        Text(
+                            if (question.options.isEmpty()) tr("Ваш ответ", "Your answer")
+                            else tr("Или напишите свой ответ…", "Or type your own answer…"),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 4,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { brain.answerQuestion(custom) },
+                enabled = custom.isNotBlank(),
+            ) { Text(tr("Ответить", "Answer")) }
+        },
+        dismissButton = {
+            TextButton({ brain.answerQuestion(null) }) { Text(tr("Отмена", "Cancel")) }
+        },
+    )
+}
+
 @Composable
 private fun Asks(brain: Brain) {
     val ask = brain.asks.firstOrNull { it.session == brain.open }

@@ -13,6 +13,8 @@ import com.ras4ek.ras4code.Brain
 import com.ras4ek.ras4code.data.ChatFile
 import com.ras4ek.ras4code.data.jsonOf
 import com.ras4ek.ras4code.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -304,6 +306,69 @@ class ChatTools(private val context: Context) {
                 McpResult.text(tr("Пустой текст уведомления.", "Empty notification text."), true)
             } else {
                 notifyPerson(brain, args.optString("title").trim(), text)
+            }
+        },
+
+        McpTool(
+            "search",
+            tr(
+                "Найти по прошлым чатам: что человек или ИИ писали про тему. Возвращает совпадения с названием чата и кусочком текста.",
+                "Search past chats for what the person or the AI said about a topic. Returns matches with the chat title and a snippet.",
+            ),
+            toolSchema(
+                listOf("query"),
+                "query" to stringProp(tr("Слово или фраза для поиска.", "Word or phrase to look for.")),
+                "limit" to intProp(tr("Сколько совпадений вернуть, по умолчанию 10, максимум 25.", "How many matches to return, default 10, max 25.")),
+            ),
+        ) { args ->
+            val query = args.optString("query").trim()
+            if (query.isEmpty()) {
+                McpResult.text(tr("Пустой запрос.", "Empty query."), true)
+            } else {
+                val limit = args.optInt("limit", 10).coerceIn(1, 25)
+                try {
+                    McpResult.text(runBlocking(Dispatchers.IO) { brain.searchChats(query, limit) })
+                } catch (e: Throwable) {
+                    McpResult.text(e.message ?: e.toString(), true)
+                }
+            }
+        },
+
+        McpTool(
+            "ask",
+            tr(
+                "Задать человеку вопрос с кнопками-вариантами прямо в чате и дождаться ответа. Используйте для выбора из вариантов или уточнения, вместо длинного вопроса текстом. Человек может нажать вариант или написать свой ответ.",
+                "Ask the person a question with tappable options right in the chat and wait for the answer. Use it to offer choices or clarify instead of writing a long question. The person can tap an option or type their own answer.",
+            ),
+            toolSchema(
+                listOf("question"),
+                "question" to stringProp(tr("Текст вопроса.", "The question.")),
+                "options" to stringListProp(tr("2–6 коротких вариантов ответа (необязательно).", "2–6 short answer options (optional).")),
+                "timeout_sec" to intProp(tr("Сколько секунд ждать ответ, по умолчанию 120, максимум 600.", "Seconds to wait for the answer, default 120, max 600.")),
+            ),
+        ) { args ->
+            val question = args.optString("question").trim()
+            if (question.isEmpty()) {
+                McpResult.text(tr("Пустой вопрос.", "Empty question."), true)
+            } else {
+                val arr = args.optJSONArray("options")
+                val options = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { index ->
+                    arr.optString(index).trim().takeIf { it.isNotEmpty() }
+                }.take(8)
+                val timeout = args.optInt("timeout_sec", 120).coerceIn(10, 600).toLong()
+                try {
+                    val answer = runBlocking(Dispatchers.IO) { brain.askPerson(question, options, timeout) }
+                    if (answer == null) {
+                        McpResult.text(
+                            tr("Человек не ответил: закрыл вопрос или время вышло.", "The person didn't answer: they dismissed the question or time ran out."),
+                            true,
+                        )
+                    } else {
+                        McpResult.text(tr("Ответ человека: $answer", "The person answered: $answer"))
+                    }
+                } catch (e: Throwable) {
+                    McpResult.text(e.message ?: e.toString(), true)
+                }
             }
         },
     )

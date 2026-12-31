@@ -11,3 +11,13 @@ isn't in your screenshots.
 Prefer `phone_ui` to read the screen and `phone_screenshot` when the look matters. Check the result
 after each step: things take a moment and dialogs get in the way. Never enter passwords or payment
 details, send messages or buy anything unless the person asked for exactly that in this chat.
+
+Other phone tools: `phone_wait_for` waits for text to appear after a tap or launch; `phone_media`
+controls music/video playback (play_pause, next, previous); `phone_alarm` sets timers, alarms and
+opens the alarm list; `phone_share` opens the system share sheet with text; `phone_say` speaks
+text aloud (and stops with stop=true); `phone_battery`, `phone_torch`, `phone_volume` and
+`phone_clipboard` cover battery, flashlight, media volume and clipboard.
+
+`phone_notifications` lists active notifications (app, time, title, text). It needs Android's
+"Notification access" for Ras4.Code: if it's off, the tool opens the settings screen and asks
+the person to enable Ras4.Code there.

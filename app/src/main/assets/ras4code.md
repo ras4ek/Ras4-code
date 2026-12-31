@@ -32,6 +32,13 @@ from an Android phone.
   shown in your instructions is already yours to use.
 - `chat_notify` posts a notification on the phone; call it when a long task finishes or the
   person may have stepped away.
+- `chat_search` searches your past chats for a word or phrase and returns snippets with the
+  chat title, so you can recall earlier discussions beyond long-term memory.
+- `chat_ask` asks the person a question right in the chat with tappable answer options and
+  waits for the reply; use it for clear choices instead of writing options as plain text.
+- When a chat grows very long, keep it healthy: summarize durable facts with `chat_memory_save`
+  and suggest starting a fresh chat for a new topic; past details stay available through
+  memory and `chat_search`.
 
 ## The app
 

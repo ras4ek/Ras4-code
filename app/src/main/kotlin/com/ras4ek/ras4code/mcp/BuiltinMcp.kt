@@ -70,6 +70,12 @@ fun stringProp(description: String, enumValues: List<String>? = null): JSONObjec
     return spec
 }
 
+fun stringListProp(description: String): JSONObject =
+    JSONObject()
+        .put("type", "array")
+        .put("description", description)
+        .put("items", JSONObject().put("type", "string"))
+
 fun intProp(description: String): JSONObject =
     JSONObject().put("type", "integer").put("description", description)
 

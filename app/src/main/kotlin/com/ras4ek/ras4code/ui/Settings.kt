@@ -61,6 +61,8 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
     var rules by remember { mutableStateOf<String?>(null) }
     var memory by remember { mutableStateOf("") }
     var wipeOpen by remember { mutableStateOf(false) }
+    var exportingLogs by remember { mutableStateOf(false) }
+    var logStatus by remember { mutableStateOf<String?>(null) }
     var folderPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
@@ -412,6 +414,14 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                             )
                         }
                     }) { Text(tr("Специальные возможности", "Accessibility")) }
+                    OutlinedButton({
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }) { Text(tr("Доступ к уведомлениям", "Notification access")) }
                     if (brain.phoneConnected) {
                         OutlinedButton({ brain.revokePhoneControl() }) {
                             Text(tr("Забрать управление", "Take control back"))
@@ -431,6 +441,36 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                     Text(tr("Настройки opencode (opencode.json)", "opencode settings (opencode.json)"))
                 }
                 OutlinedButton({ brain.restart() }) { Text(tr("Перезапустить opencode", "Restart opencode")) }
+                OutlinedButton(
+                    onClick = {
+                        if (!exportingLogs) {
+                            exportingLogs = true
+                            logStatus = null
+                            scope.launch {
+                                val result = runCatching { brain.exportLogs() }
+                                logStatus = result.fold(
+                                    { tr("Логи сохранены: $it", "Logs saved: $it") },
+                                    { tr("Не удалось сохранить логи: ${it.message ?: "ошибка"}", "Couldn't save logs: ${it.message ?: "error"}") },
+                                )
+                                exportingLogs = false
+                            }
+                        }
+                    },
+                    enabled = !exportingLogs,
+                ) {
+                    Text(
+                        if (exportingLogs) tr("Собираю логи…", "Collecting logs…")
+                        else tr("Экспортировать логи", "Export logs"),
+                    )
+                }
+                logStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
                 OutlinedButton({ wipeOpen = true }, enabled = brain.sessions.isNotEmpty()) {
                     Text(tr("Удалить все чаты", "Delete every chat"))
                 }
