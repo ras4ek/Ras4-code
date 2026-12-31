@@ -4,24 +4,34 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 /**
- * Alpine Linux for the agent: its minirootfs, downloaded from Alpine, run through proot
- * (lib/libproot.so). Once it is in, opencode's SHELL is lib/liblinux.so and every command
- * the model runs happens there, with apk to install whatever it needs.
+ * Alpine Linux for the agent. Ras4.Code downloads Alpine's minirootfs and runs it through
+ * proot (lib/libproot.so); once installed, opencode's SHELL becomes lib/liblinux.so, so
+ * every command the model runs lands in Alpine and gets apk for whatever it needs.
  */
 class Linux(private val context: Context, private val engine: Engine) {
     private val dir get() = File(context.filesDir, "linux")
     val rootfs get() = File(dir, "rootfs")
     private val libs get() = context.applicationInfo.nativeLibraryDir
 
-    val installed get() = File(rootfs, "etc/alpine-release").exists()
-    val version get() = File(rootfs, "etc/alpine-release").takeIf { it.exists() }?.readText()?.trim()
+    val installed get() = File(rootfs, "etc/alpine-release").isFile
+    val version get() = File(rootfs, "etc/alpine-release").takeIf { it.isFile }?.readText()?.trim()
 
-    /** opencode runs its commands through SHELL, so pointing it here moves them all into Alpine. */
+    /**
+     * Environment that moves opencode's shell into Alpine. The variable names are read by
+     * the native launchers (liblinux.so / libprootloader.so), so they stay as they are.
+     */
     fun env(enabled: Boolean): Map<String, String> {
         if (!enabled || !installed) return emptyMap()
         val tmp = File(context.cacheDir, "proot").apply { mkdirs() }
@@ -36,34 +46,41 @@ class Linux(private val context: Context, private val engine: Engine) {
         )
     }
 
-    /** Alpine has no idea of Android's DNS; it gets the phone's servers, as Claude Code does. */
+    /** Alpine doesn't know Android's DNS; it gets the phone's own servers. */
     fun writeResolv(servers: String) {
         if (!installed) return
-        runCatching { File(rootfs, "etc/resolv.conf").apply { delete() }.writeText(servers) }
+        runCatching {
+            val target = File(rootfs, "etc/resolv.conf")
+            if (target.exists() || target.parentFile?.isDirectory == true) {
+                target.delete()
+                target.writeText(servers)
+            }
+        }
     }
 
-    /** Downloads the newest minirootfs of the pinned Alpine branch and unpacks it with Android's own tar. */
+    /** Downloads the newest minirootfs of the pinned Alpine branch and unpacks it with Android's tar. */
     suspend fun install(progress: (Long, Long) -> Unit) = withContext(Dispatchers.IO) {
         val yaml = URL("$BASE/latest-releases.yaml").openStream().bufferedReader().use { it.readText() }
-        val block = yaml.split("\n-").firstOrNull { it.contains("flavor: alpine-minirootfs") }
+        val block = yaml.split("\n-").firstOrNull { "flavor: alpine-minirootfs" in it }
             ?: error("Alpine: no minirootfs in latest-releases.yaml")
-        fun field(name: String) = Regex("""(?m)^\s*$name:\s*(\S+)""").find(block)?.groupValues?.get(1)
+        fun field(name: String): String = Regex("""(?m)^\s*$name:\s*(\S+)""").find(block)?.groupValues?.get(1)
             ?: error("Alpine: no $name")
         val file = field("file")
-        val sha = field("sha256")
+        val expected = field("sha256")
         dir.mkdirs()
         val archive = File(dir, "rootfs.tar.gz")
+        val digest = MessageDigest.getInstance("SHA-256")
         val c = URL("$BASE/$file").openConnection() as HttpURLConnection
         c.connectTimeout = 20_000
         c.readTimeout = 60_000
-        val digest = MessageDigest.getInstance("SHA-256")
+        c.setRequestProperty("User-Agent", "Ras4.Code")
         try {
             if (c.responseCode != 200) error("Alpine: HTTP ${c.responseCode}")
             val total = c.contentLengthLong
             var done = 0L
             c.inputStream.use { input ->
                 archive.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 16)
+                    val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
@@ -74,32 +91,49 @@ class Linux(private val context: Context, private val engine: Engine) {
                     }
                 }
             }
+        } catch (e: Exception) {
+            archive.delete()
+            throw e
         } finally {
             c.disconnect()
         }
-        if (digest.digest().joinToString("") { "%02x".format(it) } != sha) {
+        val got = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!got.equals(expected, ignoreCase = true)) {
             archive.delete()
             error("Alpine: the download is damaged (sha256)")
         }
-        val fresh = File(dir, "rootfs.new").apply { wipe(this); mkdirs() }
-        val p = ProcessBuilder("/system/bin/tar", "xzf", archive.absolutePath, "-C", fresh.absolutePath)
+
+        val fresh = File(dir, "rootfs.new")
+        wipe(fresh)
+        fresh.mkdirs()
+        val tar = ProcessBuilder("/system/bin/tar", "xzf", archive.absolutePath, "-C", fresh.absolutePath)
             .redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        if (p.waitFor() != 0 || !File(fresh, "etc/alpine-release").exists()) error("tar: $out")
+        val output = tar.inputStream.bufferedReader().use { it.readText() }
+        val code = tar.waitFor()
+        if (code != 0 || !File(fresh, "etc/alpine-release").isFile) {
+            wipe(fresh)
+            error("tar: $output")
+        }
         archive.delete()
         wipe(rootfs)
-        fresh.renameTo(rootfs)
+        if (!fresh.renameTo(rootfs)) {
+            wipe(fresh)
+            error("Alpine: couldn't move rootfs into place")
+        }
         File(rootfs, "root").mkdirs()
     }
 
-    /** Runs one command inside, the way opencode will, and returns what it printed. */
+    /** Runs one command inside Alpine, the same way opencode will, and returns its output. */
     suspend fun run(command: String, servers: String): String = withContext(Dispatchers.IO) {
+        if (!installed) return@withContext "Alpine isn't installed yet."
         writeResolv(servers)
-        val pb = ProcessBuilder("$libs/liblinux.so", "-c", command).directory(engine.workspace).redirectErrorStream(true)
+        val pb = ProcessBuilder("$libs/liblinux.so", "-c", command)
+            .directory(engine.workspace)
+            .redirectErrorStream(true)
         pb.environment().putAll(engine.baseEnv() + env(true))
         val p = pb.start()
         p.outputStream.close()
-        val text = p.inputStream.bufferedReader().readText()
+        val text = p.inputStream.bufferedReader().use { it.readText() }
         p.waitFor()
         text.trim()
     }
@@ -110,19 +144,30 @@ class Linux(private val context: Context, private val engine: Engine) {
 
     /**
      * Deletes a tree without following symlinks. The rootfs is full of them, and one that
-     * points at /storage must not take the person's own files along.
+     * points at /storage must never take the person's own files along.
      */
     private fun wipe(root: File) {
-        val path = root.toPath()
-        if (!java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
-        java.nio.file.Files.walkFileTree(path, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
-            override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes) =
-                java.nio.file.FileVisitResult.CONTINUE.also { java.nio.file.Files.deleteIfExists(file) }
-            override fun visitFileFailed(file: java.nio.file.Path, exc: java.io.IOException) =
-                java.nio.file.FileVisitResult.CONTINUE.also { runCatching { java.nio.file.Files.deleteIfExists(file) } }
-            override fun postVisitDirectory(dir: java.nio.file.Path, exc: java.io.IOException?) =
-                java.nio.file.FileVisitResult.CONTINUE.also { runCatching { java.nio.file.Files.deleteIfExists(dir) } }
-        })
+        val start = root.toPath()
+        if (!Files.exists(start, LinkOption.NOFOLLOW_LINKS)) return
+        runCatching {
+            Files.walkFileTree(start, object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    runCatching { Files.deleteIfExists(file) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    runCatching { Files.deleteIfExists(file) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    runCatching { Files.deleteIfExists(dir) }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        if (Files.exists(start, LinkOption.NOFOLLOW_LINKS)) start.toFile().deleteRecursively()
     }
 
     companion object {
