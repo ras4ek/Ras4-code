@@ -1,5 +1,6 @@
 package com.ras4ek.ras4code.ui
 
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,6 +60,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.AlertDialog
@@ -475,7 +477,15 @@ fun Thumb(path: String, size: Int, modifier: Modifier = Modifier) {
 @Composable
 private fun UserBubble(message: Message, onOpen: (ChatFile) -> Unit, onEdit: () -> Unit) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    fun share() {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, message.text)
+        }
+        context.startActivity(Intent.createChooser(send, null))
+    }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
         if (message.files.isNotEmpty()) {
             FlowRow(
@@ -525,6 +535,14 @@ private fun UserBubble(message: Message, onOpen: (ChatFile) -> Unit, onEdit: () 
                         onClick = {
                             clipboard.setText(AnnotatedString(message.text))
                             menu = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("Поделиться", "Share")) },
+                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                        onClick = {
+                            menu = false
+                            share()
                         },
                     )
                     DropdownMenuItem(
@@ -767,6 +785,7 @@ private fun Answer(
     onOpen: (ChatFile) -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val plainText = message.parts.filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }.trim()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         message.parts.forEachIndexed { index, part ->
@@ -810,7 +829,22 @@ private fun Answer(
                 val tint = IconButtonDefaults.iconButtonColors(
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (plainText.isNotEmpty()) CopyIconButton(plainText, small, iconSize = 18.dp)
+                if (plainText.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, plainText)
+                            }
+                            context.startActivity(Intent.createChooser(send, null))
+                        },
+                        modifier = small,
+                        colors = tint,
+                    ) {
+                        Icon(Icons.Outlined.Share, tr("Поделиться", "Share"), Modifier.size(18.dp))
+                    }
+                    CopyIconButton(plainText, small, iconSize = 18.dp)
+                }
                 if (last) {
                     IconButton(again, small, colors = tint) {
                         Icon(

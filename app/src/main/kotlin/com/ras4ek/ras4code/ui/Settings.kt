@@ -479,6 +479,16 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton({ uri.openUri("https://github.com/ras4ek/Ras4-code") }) { Text("GitHub") }
+                    TextButton({
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Ras4.Code — клиент opencode для Android: https://github.com/ras4ek/Ras4-code",
+                            )
+                        }
+                        context.startActivity(Intent.createChooser(send, null))
+                    }) { Text(tr("Поделиться", "Share")) }
                     TextButton({ uri.openUri("https://opencode.ai") }) { Text("opencode.ai") }
                     TextButton({ uri.openUri("https://models.dev") }) { Text("models.dev") }
                 }
