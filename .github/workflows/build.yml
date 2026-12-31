@@ -2,9 +2,12 @@ name: Build Ras4.Code APK
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -75,3 +78,12 @@ jobs:
           name: Ras4.Code-apk
           path: out/Ras4.Code.apk
           if-no-files-found: error
+
+      - name: Publish GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/Ras4.Code.apk \
+            --title "Ras4.Code $GITHUB_REF_NAME" \
+            --notes "APK attached. Signed with the same key as previous builds, so it installs over older versions. The app can check this release in Settings → Check for updates."

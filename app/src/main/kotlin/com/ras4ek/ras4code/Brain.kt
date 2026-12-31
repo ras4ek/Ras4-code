@@ -5,11 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.content.ContentValues
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -55,6 +58,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1111,6 +1116,111 @@ class Brain(app: Application) : AndroidViewModel(app) {
             "Ничего не нашлось по запросу «$needle» (проверено чатов: $scanned)."
         } else {
             "Нашёл (${matches.size}):\n" + matches.joinToString("\n")
+        }
+    }
+
+    // ---- in-app update from GitHub releases ----
+
+    class UpdateOffer(val version: String, val url: String, val notes: String)
+
+    private fun versionParts(raw: String): List<Int> =
+        Regex("\\d+").findAll(raw).map { it.value.toIntOrNull() ?: 0 }.take(3).toList()
+
+    private fun isNewerVersion(remote: String, current: String): Boolean {
+        val a = versionParts(remote)
+        val b = versionParts(current)
+        for (i in 0 until 3) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    /** Looks at the latest GitHub release; null means this build is up to date. */
+    suspend fun checkUpdate(): UpdateOffer? = withContext(Dispatchers.IO) {
+        val conn = (URL("https://api.github.com/repos/ras4ek/Ras4-code/releases/latest").openConnection() as HttpURLConnection)
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        conn.setRequestProperty("User-Agent", "Ras4.Code")
+        try {
+            if (conn.responseCode != 200) error(tr("GitHub ответил ${conn.responseCode}", "GitHub answered ${conn.responseCode}"))
+            val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val tag = o.optString("tag_name").trim().removePrefix("v")
+            if (tag.isEmpty() || !isNewerVersion(tag, BuildConfig.VERSION_NAME)) return@withContext null
+            val assets = o.optJSONArray("assets")
+            val apk = (0 until (assets?.length() ?: 0))
+                .mapNotNull { assets?.optJSONObject(it) }
+                .firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) }
+                ?: error(tr("В последнем релизе нет APK", "The latest release has no APK"))
+            UpdateOffer(tag, apk.optString("browser_download_url"), o.optString("body").take(500))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun downloadUpdate(offer: UpdateOffer): String = withContext(Dispatchers.IO) {
+        val target = File(ctx.cacheDir, "Ras4.Code-update-${offer.version}.apk")
+        runCatching { target.delete() }
+        val conn = (URL(offer.url).openConnection() as HttpURLConnection)
+        conn.connectTimeout = 20_000
+        conn.readTimeout = 120_000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("Accept", "application/octet-stream")
+        conn.setRequestProperty("User-Agent", "Ras4.Code")
+        try {
+            if (conn.responseCode != 200) error(tr("Не удалось скачать APK: HTTP ${conn.responseCode}", "Couldn't download APK: HTTP ${conn.responseCode}"))
+            var total = 0L
+            conn.inputStream.use { input ->
+                target.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > 300L * 1024 * 1024) error(tr("APK слишком большой", "The APK is too big"))
+                        output.write(buf, 0, n)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+        target.absolutePath
+    }
+
+    /** Opens Android's installer for a downloaded update APK. */
+    fun installUpdate(path: String) {
+        val file = File(path)
+        if (!file.isFile) {
+            notice = tr("Файл обновления не найден", "The update file isn't there")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            notice = tr(
+                "Разрешите Ras4.Code установку приложений и нажмите «Установить» ещё раз.",
+                "Allow Ras4.Code to install apps, then press the update button again.",
+            )
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", file)
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+        }.onFailure {
+            notice = tr("Не удалось открыть установщик: ${it.message ?: "ошибка"}", "Couldn't open the installer: ${it.message ?: "error"}")
         }
     }
 
