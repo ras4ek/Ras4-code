@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -64,6 +65,9 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
     val pairLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         brain.onMargytPaired(res.resultCode, res.data)
     }
+    val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        if (picked != null) scope.launch { brain.setWallpaper(picked) }
+    }
     Page(tr("Настройки", "Settings"), back) { mod ->
         Column(mod.verticalScroll(rememberScrollState()).navigationBarsPadding().imePadding()) {
             Section(tr("Оформление", "Look"))
@@ -90,22 +94,78 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                 Switch(brain.prefs.dynamic, { v -> brain.update { it.copy(dynamic = v) } })
             }
 
-            Section(tr("Живые обои", "Live backgrounds"))
-            Text(tr("Рисуются прямо на телефоне и оживляют чат. Если телефон греется, выберите «Без обоев».",
-                "Drawn right on the phone to bring the chat to life. If the phone gets hot, pick “No background”."),
+            Section(tr("Свои живые обои", "Your live wallpaper"))
+            Text(tr("Сохраните картинку из Pinterest или другого приложения в галерею и выберите её здесь — Ras4.Code оживит её плавным движением и эффектом поверх. Картинка хранится внутри приложения и работает без интернета.",
+                "Save a picture from Pinterest or another app to your gallery and pick it here — Ras4.Code brings it to life with slow motion and an effect on top. The picture stays inside the app and works offline."),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+            val ownWallpaper = customWallpaper(brain.prefs)
+            if (ownWallpaper != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Thumb(ownWallpaper, 92, Modifier.clip(RoundedCornerShape(16.dp)))
+                    Column(Modifier.weight(1f).padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(tr("Обои включены", "Wallpaper is on"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(tr("Двигается сама и использует эффект ниже", "It moves on its own and uses the effect below"),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton({ wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                                Text(tr("Сменить", "Change"))
+                            }
+                            TextButton({ brain.clearWallpaper() }) { Text(tr("Убрать", "Remove")) }
+                        }
+                    }
+                }
+                Text(tr("Эффект поверх фото", "Effect over the photo"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+                val effects = listOf(
+                    Triple("auto", tr("Авто", "Auto"), tr("Искры в тёмной теме, боке в светлой", "Sparkles in dark, bokeh in light")),
+                    Triple("sparkles", tr("Искры", "Sparkles"), tr("Золотистые звёздочки", "Golden sparkles")),
+                    Triple("bokeh", tr("Боке", "Bokeh"), tr("Цветные мягкие круги", "Soft coloured circles")),
+                    Triple("snow", tr("Снег", "Snow"), tr("Медленно падающие снежинки", "Slow falling snow")),
+                    Triple("stars", tr("Звёзды", "Stars"), tr("Звёздная пыль и падающая звезда", "Stardust and a shooting star")),
+                    Triple("rain", tr("Дождь", "Rain"), tr("Косые струи дождя", "Slanting rain streaks")),
+                    Triple("petals", tr("Лепестки", "Petals"), tr("Розовые лепестки сакуры", "Pink sakura petals")),
+                    Triple("fireflies", tr("Светлячки", "Fireflies"), tr("Тёплые светящиеся точки", "Warm glowing dots")),
+                    Triple("none", tr("Без частиц", "No particles"), tr("Только плавное движение фото", "Only the slow photo motion")),
+                )
+                ChoiceGrid(effects.chunked(2)) { v, label, sub ->
+                    ChoiceCard(label, sub, swatchForEffect(v), brain.prefs.wallpaperEffect == v) { brain.update { it.copy(wallpaperEffect = v) } }
+                }
+            } else {
+                OutlinedButton(
+                    { wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                ) { Text(tr("Выбрать фото из галереи", "Pick a photo from the gallery")) }
+            }
+
+            Section(tr("Встроенные живые обои", "Built-in live backgrounds"))
+            Text(tr("Рисуются прямо на телефоне, без интернета. Если телефон греется, выберите «Без обоев».",
+                "Drawn right on the phone, no internet needed. If the phone gets hot, pick “No background”."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
             val backgrounds = listOf(
                 Triple("auto", tr("Авто", "Auto"), tr("По теме: у «Новый год» и «Неон» свои", "Follows the theme: New Year and Neon bring their own")),
                 Triple("none", tr("Без обоев", "No background"), tr("Спокойный однотонный фон", "Calm solid background")),
                 Triple("aurora", tr("Аврора", "Aurora"), tr("Плавные волны света", "Slow waves of light")),
+                Triple("sunset", tr("Закат", "Sunset"), tr("Тёплое небо, облака и вода", "Warm sky, clouds and water")),
+                Triple("ocean", tr("Океан", "Ocean"), tr("Луна, волны и блики", "Moon, waves and glints")),
+                Triple("sakura", tr("Сакура", "Sakura"), tr("Розовое небо и лепестки", "Pink sky and petals")),
+                Triple("fireflies", tr("Светлячки", "Fireflies"), tr("Лес в сумерках и огоньки", "Twilight forest and glowing dots")),
                 Triple("neon", tr("Неоновая сетка", "Neon grid"), tr("Синтвейв-горизонт", "Synthwave horizon")),
                 Triple("newyear", tr("Новый год", "New Year"), tr("Снег, гирлянда и салют", "Snow, garland and fireworks")),
                 Triple("stars", tr("Звёзды", "Stars"), tr("Звёздное небо и падающая звезда", "Starry sky and a shooting star")),
             )
             ChoiceGrid(backgrounds.chunked(2)) { v, label, sub ->
-                ChoiceCard(label, sub, swatchForBackground(v), brain.prefs.background == v) { brain.update { it.copy(background = v) } }
+                ChoiceCard(label, sub, swatchForBackground(v), ownWallpaper == null && brain.prefs.background == v) { brain.setBackground(v) }
             }
+            if (ownWallpaper != null) Text(
+                tr("Сейчас включены свои обои из галереи. Выбор встроенных заменит их.", "Your gallery wallpaper is on now. Picking a built-in one will replace it."),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
 
             Section(tr("Правила для модели", "Rules for the model"))
             Text(tr("Общий AGENTS.md opencode: что модель должна помнить в каждом чате.",
@@ -285,8 +345,25 @@ private fun swatchForBackground(v: String): List<Color> = when (v) {
     "auto" -> listOf(Color(0xFF070A18), Color(0xFFFFD166), Color(0xFF00F0FF))
     "none" -> listOf(Color(0xFF0B0F0E), Color(0xFF202725), Color(0xFF3F4946))
     "aurora" -> listOf(Color(0xFF04121A), Color(0xFF34D399), Color(0xFF8B5CF6))
+    "sunset" -> listOf(Color(0xFF2B1647), Color(0xFFFF8A5B), Color(0xFFFFD28A))
+    "ocean" -> listOf(Color(0xFF021C2E), Color(0xFF0E7490), Color(0xFF7DD3FC))
+    "sakura" -> listOf(Color(0xFF22101F), Color(0xFFFF9EBB), Color(0xFFFFE1E8))
+    "fireflies" -> listOf(Color(0xFF04130F), Color(0xFF34D399), Color(0xFFB9FF9E))
     "neon" -> listOf(Color(0xFF0B0220), Color(0xFFFF2D95), Color(0xFF00F0FF))
     "newyear" -> listOf(Color(0xFF070A18), Color(0xFFFF3D5A), Color(0xFFFFD166))
     "stars" -> listOf(Color(0xFF03050C), Color(0xFF3B82F6), Color(0xFFE0E7FF))
+    else -> listOf(Color.Gray, Color.DarkGray, Color.White)
+}
+
+private fun swatchForEffect(v: String): List<Color> = when (v) {
+    "auto" -> listOf(Color(0xFF1E1B4B), Color(0xFFFFD166), Color(0xFF8B5CF6))
+    "sparkles" -> listOf(Color(0xFF1A1625), Color(0xFFFFE7A3), Color(0xFFFFF7D6))
+    "bokeh" -> listOf(Color(0xFF14213D), Color(0xFFFF8FA3), Color(0xFF7CFFCB))
+    "snow" -> listOf(Color(0xFF0B1F3A), Color(0xFFBFE3FF), Color(0xFFFFFFFF))
+    "stars" -> listOf(Color(0xFF050816), Color(0xFF818CF8), Color(0xFFE0E7FF))
+    "rain" -> listOf(Color(0xFF0E1A2B), Color(0xFF60A5FA), Color(0xFFCFE8FF))
+    "petals" -> listOf(Color(0xFF3B1728), Color(0xFFFF9EBB), Color(0xFFFFDCE8))
+    "fireflies" -> listOf(Color(0xFF071A14), Color(0xFFB9FF9E), Color(0xFFFFE08A))
+    "none" -> listOf(Color(0xFF1F2937), Color(0xFF6B7280), Color(0xFF9CA3AF))
     else -> listOf(Color.Gray, Color.DarkGray, Color.White)
 }

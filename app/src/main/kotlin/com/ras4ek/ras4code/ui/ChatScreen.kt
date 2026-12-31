@@ -83,6 +83,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -146,6 +147,8 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     var editing by remember(id) { mutableStateOf<Message?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val list = rememberLazyListState()
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 2 } }
 
     LaunchedEffect(brain.shared) {
         val s = brain.shared ?: return@LaunchedEffect
@@ -153,6 +156,7 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
         attachments.addAll(s.second)
         brain.shared = null
     }
+    LaunchedEffect(id) { if (id != null) list.scrollToItem(0) }
 
     fun addUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -203,7 +207,6 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
                 !brain.ready -> Starting(brain)
                 id == null || shown.isEmpty() -> Welcome(brain, onSuggestion = { text = it })
                 else -> {
-                    val list = rememberLazyListState()
                     LaunchedEffect(shown.size) { list.animateScrollToItem(0) }
                     val lastAnswer = shown.lastOrNull { it.role == "assistant" }?.id
                     // a failed turn ends with the error twice: on the answer and on the turn's end
@@ -229,6 +232,16 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
                         }
                     }
                 }
+            }
+            if (brain.ready && id != null && shown.isNotEmpty() && away) {
+                FilledIconButton(
+                    onClick = { scope.launch { list.animateScrollToItem(0) } },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(40.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) { Icon(Icons.Outlined.KeyboardArrowDown, tr("К последнему сообщению", "Jump to latest"), Modifier.size(20.dp)) }
             }
         }
 

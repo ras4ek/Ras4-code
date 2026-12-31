@@ -581,9 +581,14 @@ class Brain(app: Application) : AndroidViewModel(app) {
         guard { api.call("PATCH", "/api/session/${s.id}", jsonOf("title" to title.trim())); loadSessions() }
     }
 
+    fun togglePin(id: String) = update {
+        it.copy(pinned = if (id in it.pinned) it.pinned - id else it.pinned + id)
+    }
+
     fun delete(s: Session) = viewModelScope.launch {
         guard {
             api.delete("/api/session/${s.id}")
+            if (s.id in prefs.pinned) update { it.copy(pinned = it.pinned - s.id) }
             if (prefs.sync && margyMe != null) runCatching {
                 margy.deleteChat(s.id)
                 saveSync(syncState().also { it.remove(s.id) })
@@ -945,6 +950,60 @@ class Brain(app: Application) : AndroidViewModel(app) {
             out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             out.absolutePath
         }.getOrNull()
+    }
+
+    // ---- wallpapers ----
+
+    private val wallpaperDir get() = File(ctx.filesDir, "wallpapers")
+
+    /** Keeps a chosen gallery picture as the chat wallpaper, downscaled so it stays light on RAM. */
+    suspend fun setWallpaper(uri: Uri) {
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, info, _ ->
+                    val side = maxOf(info.size.width, info.size.height)
+                    if (side > 1600) {
+                        val k = 1600f / side
+                        d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
+                    }
+                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                val dir = wallpaperDir.apply { mkdirs() }
+                val out = File(dir, "wall-${System.currentTimeMillis()}.jpg")
+                out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                bitmap.recycle()
+                out.absolutePath
+            }.getOrNull()
+        }
+        if (saved == null) {
+            notice = tr("Не удалось поставить эту картинку. Попробуйте другую.", "Couldn't use that picture. Try another one.")
+            return
+        }
+        val old = prefs.wallpaper
+        update { it.copy(wallpaper = saved) }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (old.isNotBlank() && old != saved && File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete()
+            }
+        }
+    }
+
+    /** Removes the gallery wallpaper, leaving the built-in background choice in charge. */
+    fun clearWallpaper() {
+        val old = prefs.wallpaper
+        update { it.copy(wallpaper = "") }
+        if (old.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { if (File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete() }
+        }
+    }
+
+    /** Picks a built-in live background; a custom gallery picture is turned off so the choice is visible. */
+    fun setBackground(kind: String) {
+        val old = prefs.wallpaper
+        update { it.copy(background = kind, wallpaper = "") }
+        if (old.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { if (File(old).parentFile?.absolutePath == wallpaperDir.absolutePath) File(old).delete() }
+        }
     }
 
     /** Copies any file the person picked into the app (opencode attachments are limited to 20 MB). */

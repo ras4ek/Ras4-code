@@ -13,6 +13,8 @@ data class Prefs(
     val model: String? = null,
     val favourites: List<String> = emptyList(),
     val recent: List<String> = emptyList(),
+    /** Chats pinned to the top of the drawer. */
+    val pinned: List<String> = emptyList(),
     /** Thinking level picked per model ref; empty means the model's own default. */
     val variants: Map<String, String> = emptyMap(),
     val theme: String = "amoled",
@@ -42,6 +44,7 @@ data class Prefs(
         "model" to model,
         "favourites" to JSONArray(favourites),
         "recent" to JSONArray(recent),
+        "pinned" to JSONArray(pinned),
         "variants" to JSONObject().apply { for ((key, value) in variants) put(key, value) },
         "theme" to theme,
         "background" to background,
@@ -79,6 +82,7 @@ data class Prefs(
                 model = obj.str("model"),
                 favourites = obj.optJSONArray("favourites").strings(),
                 recent = obj.optJSONArray("recent").strings(),
+                pinned = obj.optJSONArray("pinned").strings(),
                 variants = loadedVariants,
                 theme = obj.str("theme") ?: "amoled",
                 background = obj.str("background") ?: "auto",

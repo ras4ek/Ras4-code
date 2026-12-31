@@ -42,9 +42,14 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) take(intent)
         setContent {
             Ras4Theme(brain.prefs) {
+                val custom = customWallpaper(brain.prefs)
                 val backdrop = activeBackdrop(brain.prefs)
+                val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Box(Modifier.fillMaxSize()) {
-                    if (backdrop != null) Backdrop(backdrop, MaterialTheme.colorScheme.background.luminance() < 0.5f)
+                    when {
+                        custom != null -> WallpaperBackdrop(custom, brain.prefs.wallpaperEffect, dark)
+                        backdrop != null -> Backdrop(backdrop, dark)
+                    }
                     Surface(
                         Modifier.fillMaxSize(),
                         color = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.surface,
