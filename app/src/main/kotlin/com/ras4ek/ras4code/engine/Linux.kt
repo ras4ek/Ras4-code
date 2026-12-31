@@ -14,6 +14,10 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+/** Result of one shell command run in the agent's sandbox. */
+data class ShellResult(val code: Int, val output: String)
 
 /**
  * Alpine Linux for the agent. Ras4.Code downloads Alpine's minirootfs and runs it through
@@ -124,18 +128,49 @@ class Linux(private val context: Context, private val engine: Engine) {
     }
 
     /** Runs one command inside Alpine, the same way opencode will, and returns its output. */
-    suspend fun run(command: String, servers: String): String = withContext(Dispatchers.IO) {
-        if (!installed) return@withContext "Alpine isn't installed yet."
+    suspend fun run(command: String, servers: String): String =
+        runIn(engine.workspace, command, servers).output
+
+    /** Runs a command with exit code and a timeout; output is streamed so a hang can be stopped. */
+    suspend fun runIn(
+        workdir: File,
+        command: String,
+        servers: String,
+        timeoutMs: Long = 600_000L,
+    ): ShellResult = withContext(Dispatchers.IO) {
+        if (!installed) return@withContext ShellResult(127, "Alpine isn't installed yet.")
         writeResolv(servers)
         val pb = ProcessBuilder("$libs/liblinux.so", "-c", command)
-            .directory(engine.workspace)
+            .directory(if (workdir.isDirectory) workdir else engine.workspace)
             .redirectErrorStream(true)
         pb.environment().putAll(engine.baseEnv() + env(true))
         val p = pb.start()
         p.outputStream.close()
-        val text = p.inputStream.bufferedReader().use { it.readText() }
-        p.waitFor()
-        text.trim()
+        val text = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                p.inputStream.bufferedReader().use { r ->
+                    val buf = CharArray(4096)
+                    while (true) {
+                        val n = r.read(buf)
+                        if (n < 0) break
+                        synchronized(text) { text.append(buf, 0, n) }
+                    }
+                }
+            }
+        }
+        reader.isDaemon = true
+        reader.start()
+        val finished = p.waitFor(timeoutMs.coerceAtLeast(1000L), TimeUnit.MILLISECONDS)
+        if (!finished) {
+            runCatching { p.destroy() }
+            reader.join(1000)
+            val out = synchronized(text) { text.toString() }.trim()
+            return@withContext ShellResult(124, out + "\n[timeout after ${timeoutMs / 1000}s]")
+        }
+        reader.join(2000)
+        val out = synchronized(text) { text.toString() }.trim()
+        ShellResult(p.exitValue(), out)
     }
 
     fun remove() {

@@ -42,6 +42,7 @@ import com.ras4ek.ras4code.engine.Engine
 import com.ras4ek.ras4code.engine.EngineService
 import com.ras4ek.ras4code.engine.Linux
 import com.ras4ek.ras4code.engine.Local
+import com.ras4ek.ras4code.engine.ShellResult
 import com.ras4ek.ras4code.phone.PhoneControl
 import com.ras4ek.ras4code.phone.PhoneService
 import com.ras4ek.ras4code.phone.PhoneTools
@@ -64,6 +65,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -84,6 +86,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     val linux = Linux(app, engine)
     val local = Local(app)
     val phoneTools = PhoneTools()
+    val projectMap = ProjectMap(app)
 
     /** The Margy Store profile, when signed in. */
     var margyMe by mutableStateOf<MargyMe?>(null)
@@ -182,6 +185,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
     private var messageReload: Job? = null
     private var sessionReload: Job? = null
     private var eventStreamJob: Job? = null
+    private var mapRefreshJob: Job? = null
 
     init {
         draftCache.putAll(readDrafts())
@@ -625,6 +629,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 syncSoon()
                 updateService()
                 reloadSessionsSoon()
+                refreshMapSoon()
                 if (sid == open) {
                     reloadMessagesSoon(settled = true)
                     return
@@ -787,6 +792,11 @@ class Brain(app: Application) : AndroidViewModel(app) {
         val m = currentModel() ?: return
         viewModelScope.launch {
             guard {
+                val mapRoot = session(open)?.directory?.takeIf { it.isNotBlank() }?.let { File(it) } ?: folder()
+                runCatching {
+                    withContext(Dispatchers.IO) { projectMap.ensure(mapRoot) }
+                    refreshPrompt()
+                }
                 var active = open
                 if (active == null) {
                     val created = api.post("/api/session", jsonOf(
@@ -1119,6 +1129,101 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- commands, checks and the live project map ----
+
+    /** Runs a command in the project folder: inside Alpine when enabled, otherwise Android's shell. */
+    suspend fun runInProject(
+        command: String,
+        root: File = folder(),
+        timeoutMs: Long = 600_000L,
+    ): ShellResult = withContext(Dispatchers.IO) {
+        val dir = if (root.isDirectory) root else folder()
+        val quoted = "'" + dir.absolutePath.replace("'", "'\\''") + "'"
+        val script = "cd $quoted 2>/dev/null || exit 97\n$command"
+        if (linuxActive) {
+            linux.runIn(engine.workspace, script, claude.dns(), timeoutMs)
+        } else {
+            val pb = ProcessBuilder("/system/bin/sh", "-c", script)
+                .directory(dir)
+                .redirectErrorStream(true)
+            pb.environment().putAll(engine.baseEnv())
+            val p = pb.start()
+            p.outputStream.close()
+            val text = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader().use { r ->
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val n = r.read(buf)
+                            if (n < 0) break
+                            synchronized(text) { text.append(buf, 0, n) }
+                        }
+                    }
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val finished = p.waitFor(timeoutMs.coerceAtLeast(1000L), TimeUnit.MILLISECONDS)
+            if (!finished) {
+                runCatching { p.destroy() }
+                reader.join(1000)
+                val out = synchronized(text) { text.toString() }.trim()
+                ShellResult(124, out + "\n[timeout after ${timeoutMs / 1000}s]")
+            } else {
+                reader.join(2000)
+                ShellResult(p.exitValue(), synchronized(text) { text.toString() }.trim())
+            }
+        }
+    }
+
+    /** Picks a reasonable check command for common project types; null means ask the person. */
+    fun detectCheckCommand(root: File = folder()): String? {
+        fun has(name: String) = File(root, name).isFile
+        fun hasDir(name: String) = File(root, name).isDirectory
+        if (has("package.json")) {
+            val text = runCatching { File(root, "package.json").readText() }.getOrDefault("")
+            val scripts = Regex("\"scripts\"\\s*:\\s*\\{([\\s\\S]*?)\\}").find(text)?.groupValues?.get(1).orEmpty()
+            if (Regex("\"test\"\\s*:").containsMatchIn(scripts)) return "npm test"
+            if (Regex("\"build\"\\s*:").containsMatchIn(scripts)) return "npm run build"
+            if (Regex("\"lint\"\\s*:").containsMatchIn(scripts)) return "npm run lint"
+            return "npm test"
+        }
+        if (has("gradlew")) return "sh ./gradlew test --console=plain"
+        if (has("pyproject.toml") || has("pytest.ini") || hasDir("tests") || hasDir("test")) {
+            return "python3 -m pytest -q"
+        }
+        if (has("go.mod")) return "go test ./..."
+        if (has("Cargo.toml")) return "cargo test"
+        if (has("Makefile")) {
+            val text = runCatching { File(root, "Makefile").readText() }.getOrDefault("")
+            if (Regex("(?m)^test\\s*:").containsMatchIn(text)) return "make test"
+        }
+        if (has("mix.exs")) return "mix test"
+        if (has("pubspec.yaml")) return "flutter test"
+        if (has("composer.json")) return "composer test"
+        if (has("Gemfile") && (hasDir("spec") || hasDir("test"))) return "bundle exec rspec"
+        if (has("build.gradle.kts") || has("build.gradle")) return "gradle test --console=plain"
+        return null
+    }
+
+    private suspend fun runCheckInternal(root: File, command: String, timeoutMs: Long): ShellResult =
+        runInProject(command, root, timeoutMs)
+
+    suspend fun runCheck(command: String, root: File = folder(), timeoutMs: Long = 600_000L): ShellResult =
+        runCheckInternal(root, command, timeoutMs)
+
+    /** Rebuild the project map in the background after files change and refresh the prompt. */
+    fun refreshMapSoon(delayMs: Long = 800L) {
+        mapRefreshJob?.cancel()
+        mapRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            val root = folder()
+            runCatching { projectMap.ensure(root) }
+            runCatching { refreshPrompt() }
+        }
+    }
+
     // ---- in-app update from GitHub releases ----
 
     class UpdateOffer(val version: String, val url: String, val notes: String)
@@ -1328,6 +1433,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         promptFile.parentFile?.mkdirs()
         fun asset(name: String) = ctx.assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) }
         val memory = if (memoryFile.isFile) memoryFile.readText().trim() else ""
+        val projectMemo = runCatching { projectMap.cachedArchitecture(folder()) }.getOrNull().orEmpty().trim()
         promptFile.writeText(
             asset("ras4code.md") + "\n" +
                 asset(if (linuxActive) "linux.md" else "android.md") + "\n" +
@@ -1342,6 +1448,9 @@ class Brain(app: Application) : AndroidViewModel(app) {
                         memory + "\n"
                 } else "",
         )
+        if (projectMemo.isNotBlank()) {
+            promptFile.appendText("\n\n## Живая карта проекта\n$projectMemo\n")
+        }
     }
 
     private fun builtIn(): String {

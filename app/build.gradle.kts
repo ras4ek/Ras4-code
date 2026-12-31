@@ -12,8 +12,8 @@ android {
         applicationId = "com.ras4ek.ras4code"
         minSdk = 28
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.0.6-ras4"
+        versionCode = 18
+        versionName = "1.0.7-ras4"
         ndk { abiFilters += "arm64-v8a" }
     }
 

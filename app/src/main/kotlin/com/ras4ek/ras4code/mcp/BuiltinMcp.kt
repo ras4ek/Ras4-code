@@ -2,6 +2,9 @@ package com.ras4ek.ras4code.mcp
 
 import android.content.Context
 import com.ras4ek.ras4code.Brain
+import com.ras4ek.ras4code.BuildTools
+import com.ras4ek.ras4code.MapTools
+import com.ras4ek.ras4code.TeamTools
 import com.ras4ek.ras4code.data.jsonOf
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,6 +100,9 @@ fun boolProp(description: String): JSONObject =
  */
 class BuiltinMcp(private val context: Context) {
     private val chatTools = ChatTools(context)
+    private val teamTools = TeamTools(context)
+    private val buildTools = BuildTools(context)
+    private val mapTools = MapTools(context)
 
     @Volatile
     private var brain: Brain? = null
@@ -174,7 +180,7 @@ class BuiltinMcp(private val context: Context) {
         val current = brain ?: return emptyList()
         return when (group) {
             "phone" -> if (current.prefs.phoneControl) current.phoneTools.definitions() else emptyList()
-            "chat" -> chatTools.definitions(current)
+            "chat" -> chatTools.definitions(current) + teamTools.definitions(current) + buildTools.definitions(current) + mapTools.definitions(current)
             else -> emptyList()
         }
     }

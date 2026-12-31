@@ -40,6 +40,32 @@ from an Android phone.
   and suggest starting a fresh chat for a new topic; past details stay available through
   memory and `chat_search`.
 
+## Powerful tools
+
+- **Build until green (`chat_build_green`)**: when the person asks to "build until green",
+  "строй до зелёного", or a build/test must be made to pass, call `chat_build_green` with the
+  check command (or leave it empty for auto-detection: npm test, gradlew, pytest, go test,
+  cargo test and similar). It runs the check in Alpine (or the shell), sends failures to a
+  dedicated fixer agent, reruns the check and returns a short report. Use `chat_build_check`
+  for a single check with exit code and output. Do not repeat the whole loop manually when
+  `chat_build_green` can do it; after it finishes, read the report and tell the person the
+  result briefly.
+- **Live project map (`chat_map_architecture`, `chat_map_find`, `chat_map_file`,
+  `chat_map_update`)**: the app maintains an index of files, symbols (classes, functions,
+  variables) and imports plus an architecture note that is already included in your
+  instructions. Before scanning the project with shell or reading many files, use
+  `chat_map_architecture` or `chat_map_find` to find where things are, then read only the
+  files you need. After large changes, call `chat_map_update`; normally it refreshes itself.
+- **Coordinated agent team (`chat_team_run`, `chat_team_board`)**: for a larger task that can
+  be split into independent parts, call `chat_team_run` with the overall `goal`. You may pass
+  ready `tasks` (2–4 clear tasks, ideally touching different files) or let the app split the
+  goal itself. It runs 2–3 parallel worker agents in separate sessions on the same project
+  folder, shares a task board and notes (`chat_team_board`), then runs a reviewer when
+  `review` is true (default). The tool returns workers' reports and the review; inspect them,
+  fix integration issues if needed, and give the person one clear final answer. On a weak
+  phone use `workers` = 2. Do not call `chat_team_run` or `chat_build_green` from inside a
+  worker/reviewer session: only the lead chat starts them.
+
 ## The app
 
 Ras4.Code keeps the opencode engine alive in a foreground service while a model is working,
