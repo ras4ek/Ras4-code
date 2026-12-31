@@ -1015,14 +1015,34 @@ class Brain(app: Application) : AndroidViewModel(app) {
 
     private val promptFile get() = File(engine.home, ".config/ras4code/ras4code.md")
 
+    /** Rebuild the instruction file after the AI's long-term memory or settings changed. */
+    fun refreshPrompt() = writePrompt()
+
+    private val memoryFile get() = File(ctx.filesDir, "memory.md")
+
+    /** What the AI remembers about the person, one fact per line. */
+    fun memoryText(): String = if (memoryFile.isFile) memoryFile.readText().trim() else ""
+
+    fun clearMemory() {
+        runCatching { memoryFile.delete() }
+        refreshPrompt()
+    }
+
     /** What the model is told about Ras4.Code, kept apart from the person's own AGENTS.md. */
     private fun writePrompt() {
         promptFile.parentFile?.mkdirs()
         fun asset(name: String) = ctx.assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) }
+        val memory = if (memoryFile.isFile) memoryFile.readText().trim() else ""
         promptFile.writeText(
             asset("ras4code.md") + "\n" +
                 asset(if (linuxActive) "linux.md" else "android.md") + "\n" +
-                asset(if (prefs.phoneControl) "phone.md" else "phone_off.md"),
+                asset(if (prefs.phoneControl) "phone.md" else "phone_off.md") +
+                if (memory.isNotEmpty()) {
+                    "\n\n## Что ты помнишь о человеке\n" +
+                        "Это твоя долговременная память из прошлых чатов. Учитывай её; " +
+                        "новые важные факты сохраняй через memory_save, лишнее удаляй через memory_delete.\n\n" +
+                        memory + "\n"
+                } else "",
         )
     }
 

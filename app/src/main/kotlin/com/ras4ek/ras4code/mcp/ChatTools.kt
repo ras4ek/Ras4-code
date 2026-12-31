@@ -1,6 +1,14 @@
 package com.ras4ek.ras4code.mcp
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import com.ras4ek.ras4code.Brain
 import com.ras4ek.ras4code.data.ChatFile
 import com.ras4ek.ras4code.data.jsonOf
@@ -91,6 +99,65 @@ class ChatTools(private val context: Context) {
         }
     }
 
+    private val memoryFile: File get() = File(context.filesDir, "memory.md")
+
+    private fun readMemory(): MutableList<String> =
+        if (memoryFile.isFile) memoryFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        else mutableListOf()
+
+    private fun writeMemory(lines: List<String>) {
+        memoryFile.parentFile?.mkdirs()
+        memoryFile.writeText(lines.joinToString("\n", postfix = if (lines.isEmpty()) "" else "\n"))
+    }
+
+    private fun notifyPerson(brain: Brain, title: String, text: String): McpResult {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return McpResult.text(
+                tr(
+                    "Уведомления запрещены: разрешите их Ras4.Code в настройках Android.",
+                    "Notifications are blocked: allow them for Ras4.Code in Android settings.",
+                ),
+                true,
+            )
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return McpResult.text("NotificationManager недоступен.", true)
+        val channelId = "ras4_notify"
+        if (manager.getNotificationChannel(channelId) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId,
+                    tr("Уведомления ИИ", "AI notifications"),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = tr("Сообщения от агента", "Messages from the agent")
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                },
+            )
+        }
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: Intent().setClassName(context.packageName, "com.ras4ek.ras4code.ui.MainActivity")
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val pending = PendingIntent.getActivity(
+            context,
+            0,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = Notification.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title.ifBlank { "Ras4.Code" })
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
+        return McpResult.text(tr("Уведомление отправлено.", "Notification sent."))
+    }
+
     fun definitions(brain: Brain): List<McpTool> = listOf(
         McpTool(
             "send_file",
@@ -147,6 +214,96 @@ class ChatTools(private val context: Context) {
                 }
             } catch (e: Throwable) {
                 McpResult.text(e.message ?: e.toString(), true)
+            }
+        },
+
+        McpTool(
+            "memory_save",
+            tr(
+                "Надолго запомнить важный факт о человеке, его проектах, вкусах или постоянных просьбах. Память сохраняется между чатами. Не записывай пароли, ключи и разовые мелочи.",
+                "Remember an important fact about the person, their projects, tastes or recurring requests. Memory persists across chats. Don't store passwords, keys or one-off details.",
+            ),
+            toolSchema(
+                listOf("content"),
+                "content" to stringProp(tr("Факт одной короткой фразой.", "The fact in one short sentence.")),
+            ),
+        ) { args ->
+            val fact = args.optString("content").replace(Regex("\\s+"), " ").trim().take(600)
+            if (fact.isEmpty()) {
+                McpResult.text(tr("Пустой текст памяти.", "Empty memory text."), true)
+            } else {
+                val lines = readMemory()
+                when {
+                    lines.any { it.equals(fact, ignoreCase = true) } ->
+                        McpResult.text(tr("Это уже есть в памяти.", "That is already in memory."))
+                    lines.size >= 200 ->
+                        McpResult.text(tr("Память заполнена (200 записей). Удалите лишнее через memory_delete.", "Memory is full (200 entries). Remove some with memory_delete."), true)
+                    else -> {
+                        lines += fact
+                        writeMemory(lines)
+                        brain.refreshPrompt()
+                        McpResult.text(tr("Запомнил (${lines.size}/200): $fact", "Remembered (${lines.size}/200): $fact"))
+                    }
+                }
+            }
+        },
+
+        McpTool(
+            "memory_list",
+            tr(
+                "Показать всё, что ИИ помнит о человеке.",
+                "Show everything the AI remembers about the person.",
+            ),
+            toolSchema(),
+        ) { _ ->
+            val lines = readMemory()
+            if (lines.isEmpty()) {
+                McpResult.text(tr("Память пуста.", "Memory is empty."))
+            } else {
+                McpResult.text(lines.mapIndexed { i, line -> "${i + 1}. $line" }.joinToString("\n"))
+            }
+        },
+
+        McpTool(
+            "memory_delete",
+            tr(
+                "Удалить запись из памяти по её номеру (номер из memory_list).",
+                "Delete one memory entry by its number (the number from memory_list).",
+            ),
+            toolSchema(
+                listOf("index"),
+                "index" to intProp(tr("Номер записи, начиная с 1.", "Entry number, starting at 1.")),
+            ),
+        ) { args ->
+            val lines = readMemory()
+            val index = args.optInt("index", 0)
+            if (index !in 1..lines.size) {
+                McpResult.text(tr("Нет записи с номером $index.", "There is no entry number $index."), true)
+            } else {
+                val removed = lines.removeAt(index - 1)
+                writeMemory(lines)
+                brain.refreshPrompt()
+                McpResult.text(tr("Удалено: $removed", "Deleted: $removed"))
+            }
+        },
+
+        McpTool(
+            "notify",
+            tr(
+                "Показать уведомление на телефоне. Вызывай, когда долгая задача готова или человек отошёл.",
+                "Post a notification on the phone. Use it when a long task is done or the person stepped away.",
+            ),
+            toolSchema(
+                listOf("text"),
+                "text" to stringProp(tr("Текст уведомления.", "Notification text.")),
+                "title" to stringProp(tr("Заголовок (по умолчанию Ras4.Code).", "Title (Ras4.Code by default).")),
+            ),
+        ) { args ->
+            val text = args.optString("text").trim()
+            if (text.isEmpty()) {
+                McpResult.text(tr("Пустой текст уведомления.", "Empty notification text."), true)
+            } else {
+                notifyPerson(brain, args.optString("title").trim(), text)
             }
         },
     )

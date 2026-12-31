@@ -59,6 +59,7 @@ private data class Choice(val value: String, val label: String, val note: String
 @Composable
 fun SettingsScreen(brain: Brain, back: () -> Unit) {
     var rules by remember { mutableStateOf<String?>(null) }
+    var memory by remember { mutableStateOf("") }
     var wipeOpen by remember { mutableStateOf(false) }
     var folderPicker by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -69,6 +70,7 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
         rules = withContext(Dispatchers.IO) {
             brain.rulesFile.takeIf { it.exists() }?.readText().orEmpty()
         }
+        memory = withContext(Dispatchers.IO) { brain.memoryText() }
     }
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
@@ -286,6 +288,33 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                     { scope.launch { runCatching { brain.saveRules(current) } } },
                     Modifier.padding(start = 12.dp),
                 ) { Text(tr("Сохранить правила", "Save the rules")) }
+            }
+
+            // ---- AI memory -----------------------------------------------------
+
+            Section(tr("Память ИИ", "AI memory"))
+            Text(
+                tr(
+                    "Важные факты, которые ИИ запомнил сам через chat_memory_save и учитывает в новых чатах.",
+                    "Important facts the AI saved itself with chat_memory_save and keeps in mind in new chats.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            Text(
+                memory.ifEmpty { tr("Пока пусто — попроси ИИ запомнить что-нибудь важное.", "Empty so far — ask the AI to remember something important.") },
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            )
+            if (memory.isNotEmpty()) {
+                TextButton(
+                    {
+                        brain.clearMemory()
+                        memory = ""
+                    },
+                    Modifier.padding(start = 12.dp),
+                ) { Text(tr("Очистить память", "Clear memory")) }
             }
 
             // ---- files ---------------------------------------------------------

@@ -150,6 +150,42 @@ class PhoneTools {
         ) { args -> act(args) { service -> expects(service.tapText(args.optString("query")), "Tapped") } },
 
         McpTool(
+            "wait_for",
+            tr(
+                "Подождать, пока на экране появится текст или описание. Ждите после нажатия или запуска, а не тыкайте вслепую. Требует доступ к телефону.",
+                "Wait until some text or description appears on the screen. Use it after a tap or launch instead of tapping blindly. Needs phone control.",
+            ),
+            schema(listOf("query"),
+                "query" to stringProp("Text or content description to wait for."),
+                "timeout_ms" to intProp("How long to wait, in milliseconds; default 8000, max 30000."),
+            ),
+        ) { args ->
+            act(args) { service ->
+                val query = args.optString("query").trim()
+                if (query.isEmpty()) {
+                    McpResult.text("Empty query.", true)
+                } else {
+                    val started = System.currentTimeMillis()
+                    val timeout = args.optInt("timeout_ms", 8000).coerceIn(500, 30000).toLong()
+                    var seen = service.hasText(query)
+                    while (!seen && System.currentTimeMillis() - started < timeout) {
+                        try {
+                            Thread.sleep(500)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        seen = service.hasText(query)
+                    }
+                    if (seen) {
+                        McpResult.text("Appeared: \"$query\" after ${System.currentTimeMillis() - started} ms.")
+                    } else {
+                        McpResult.text("Didn't appear within ${timeout} ms: \"$query\".", true)
+                    }
+                }
+            }
+        },
+
+        McpTool(
             "type",
             tr(
                 "Вписать текст в поле, где сейчас фокус (сначала нажмите на него). Заменяет текст, если append=false. Требует доступ к телефону.",
@@ -180,11 +216,11 @@ class PhoneTools {
         McpTool(
             "open",
             tr(
-                "Открыть приложение по имени пакета или ссылку в том, что её открывает. Требует доступ к телефону.",
-                "Open an app by package name, or a link in whatever handles it. Needs phone control.",
+                "Открыть приложение по названию или имени пакета, либо ссылку в том, что её открывает. Требует доступ к телефону.",
+                "Open an app by its name or package, or a link in whatever handles it. Needs phone control.",
             ),
             schema(listOf("target"),
-                "target" to stringProp("Package name (com.example.app) or a URL (https://...)."),
+                "target" to stringProp("App name (YouTube), package name (com.example.app) or a URL (https://...)."),
             ),
         ) { args ->
             act(args) { service ->
@@ -202,6 +238,60 @@ class PhoneTools {
             ),
             schema(),
         ) { args -> act(args) { service -> McpResult.text(service.apps()) } },
+
+        McpTool(
+            "battery",
+            tr(
+                "Заряд батареи, идёт ли зарядка и температура. Требует доступ к телефону.",
+                "Battery level, whether it is charging and its temperature. Needs phone control.",
+            ),
+            schema(),
+        ) { args -> act(args) { service -> McpResult.text(service.battery()) } },
+
+        McpTool(
+            "torch",
+            tr(
+                "Включить или выключить фонарик. Требует доступ к телефону.",
+                "Turn the flashlight on or off. Needs phone control.",
+            ),
+            schema(listOf("on"), "on" to boolProp("true to turn on, false to turn off.")),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.torch(args.optBoolean("on", false))
+                McpResult.text(reply, reply.startsWith("Couldn't") || reply.startsWith("This phone") || reply.startsWith("No camera"))
+            }
+        },
+
+        McpTool(
+            "volume",
+            tr(
+                "Узнать или изменить громкость медиа (0–100%). Без percent просто покажет текущую. Требует доступ к телефону.",
+                "Read or set media volume (0–100%). Without percent it just reports the current level. Needs phone control.",
+            ),
+            schema(emptyList(), "percent" to intProp("Volume percent 0–100; omit to just read it.")),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.volume(if (args.has("percent")) args.optInt("percent", 0) else null)
+                McpResult.text(reply, reply.startsWith("Couldn't") || reply.startsWith("No audio"))
+            }
+        },
+
+        McpTool(
+            "clipboard",
+            tr(
+                "Прочитать текст из буфера обмена (get) или положить туда текст (set). Требует доступ к телефону.",
+                "Read text from the clipboard (get) or put text there (set). Needs phone control.",
+            ),
+            schema(listOf("action"),
+                "action" to stringProp("get or set.", listOf("get", "set")),
+                "text" to stringProp("Text to copy when action is set."),
+            ),
+        ) { args ->
+            act(args) { service ->
+                val reply = service.clipboard(args.optString("action"), args.optString("text"))
+                McpResult.text(reply, reply.startsWith("Couldn't") || reply.startsWith("No ") || reply.startsWith("Unknown"))
+            }
+        },
 
         McpTool(
             "install_apk",

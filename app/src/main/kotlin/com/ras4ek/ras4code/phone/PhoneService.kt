@@ -6,9 +6,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.graphics.Bitmap
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -57,6 +64,7 @@ class PhoneService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        if (torchOn) runCatching { torch(false) }
         removePill()
         super.onDestroy()
     }
@@ -258,6 +266,11 @@ class PhoneService : AccessibilityService() {
         return dispatch(gesture, duration + 4000)
     }
 
+    fun hasText(query: String): Boolean = onMain(4000, false) {
+        val root = rootInActiveWindow ?: return@onMain false
+        searchText(root, query.trim()) != null
+    }
+
     private class Target(val label: String, val x: Int, val y: Int, val clicked: Boolean)
 
     fun tapText(query: String): String {
@@ -332,6 +345,78 @@ class PhoneService : AccessibilityService() {
         return if (worked) "Pressed $name." else "Android didn't do $name."
     }
 
+    // ---- battery, torch, sound, clipboard ------------------------------------
+
+    fun battery(): String {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            ?: return "Battery status is not available."
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val percent = if (level >= 0 && scale > 0) level * 100 / scale else -1
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            .takeIf { it != Int.MIN_VALUE }?.let { "${it / 10.0}°C" }
+        return buildString {
+            append("Battery: ${if (percent >= 0) "$percent%" else "unknown"} (${if (charging) "charging" else "not charging"})")
+            if (temp != null) append(", $temp")
+        }
+    }
+
+    private var torchId: String? = null
+    private var torchOn = false
+
+    fun torch(on: Boolean): String {
+        val manager = getSystemService(CameraManager::class.java) ?: return "No camera service."
+        val id = torchId ?: manager.cameraIdList.firstOrNull { cam ->
+            runCatching {
+                manager.getCameraCharacteristics(cam).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }.getOrDefault(false)
+        }?.also { torchId = it } ?: return "This phone has no flash."
+        return try {
+            manager.setTorchMode(id, on)
+            torchOn = on
+            if (on) "Torch is on." else "Torch is off."
+        } catch (e: Throwable) {
+            "Couldn't switch the torch: ${e.message ?: e.toString()}"
+        }
+    }
+
+    fun volume(percent: Int?): String {
+        val manager = getSystemService(AudioManager::class.java) ?: return "No audio service."
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (percent != null) {
+            val min = if (Build.VERSION.SDK_INT >= 28) manager.getStreamMinVolume(AudioManager.STREAM_MUSIC) else 0
+            val level = (percent.coerceIn(0, 100) * max / 100).coerceIn(min, max)
+            runCatching { manager.setStreamVolume(AudioManager.STREAM_MUSIC, level, AudioManager.FLAG_SHOW_UI) }
+                .onFailure { return "Couldn't change the volume: ${it.message ?: it.toString()}" }
+        }
+        val now = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val pct = if (max > 0) now * 100 / max else 0
+        return "Media volume: $pct% ($now/$max)."
+    }
+
+    fun clipboard(action: String, text: String): String {
+        val manager = getSystemService(ClipboardManager::class.java) ?: return "No clipboard service."
+        return when (action.trim().lowercase()) {
+            "get" -> {
+                val clip = manager.primaryClip
+                if (clip == null || clip.itemCount == 0) return "Clipboard is empty."
+                val value = runCatching { clip.getItemAt(0).coerceToText(this)?.toString().orEmpty() }.getOrDefault("")
+                if (value.isEmpty()) "Clipboard has no text." else value.take(4000)
+            }
+            "set" -> {
+                if (text.isEmpty()) return "No text to copy."
+                val saved = runCatching { manager.setPrimaryClip(ClipData.newPlainText("Ras4.Code", text)) }
+                saved.fold(
+                    onSuccess = { "Copied to clipboard." },
+                    onFailure = { "Couldn't write to the clipboard: ${it.message ?: it.toString()}" },
+                )
+            }
+            else -> "Unknown action \"$action\". Use get or set."
+        }
+    }
+
     // ---- apps, links, screenshots, APKs -------------------------------------
 
     fun apps(): String {
@@ -354,7 +439,15 @@ class PhoneService : AccessibilityService() {
         if (clean.startsWith("http://") || clean.startsWith("https://") || clean.contains("://")) {
             return Intent(Intent.ACTION_VIEW, Uri.parse(clean)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return packageManager.getLaunchIntentForPackage(clean)?.apply {
+        val byName = if (!clean.contains('.')) {
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val match = packageManager.queryIntentActivities(launcher, 0).firstOrNull { info ->
+                val label = runCatching { info.loadLabel(packageManager).toString() }.getOrDefault("")
+                label.equals(clean, ignoreCase = true) || label.contains(clean, ignoreCase = true)
+            }
+            match?.activityInfo?.packageName
+        } else null
+        return packageManager.getLaunchIntentForPackage(byName ?: clean)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
     }
