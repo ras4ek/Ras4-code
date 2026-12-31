@@ -272,7 +272,7 @@ class ProjectMap(private val context: Context) {
         val groups = data.entries.groupingBy { e ->
             val first = e.path.substringBefore('/', "")
             if (first.isEmpty()) "корень" else "$first/"
-        }.mapValues { it.value.size }.entries.sortedByDescending { it.value }
+        }.eachCount().entries.sortedByDescending { it.value }
         if (groups.isNotEmpty()) {
             sb.appendLine("## Структура")
             groups.take(18).forEach { (name, count) -> sb.appendLine("- $name — $count файлов") }
