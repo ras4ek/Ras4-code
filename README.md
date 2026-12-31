@@ -51,6 +51,6 @@ CI (`.github/workflows/build.yml`) на раннере GitHub: ставит JDK 
 
 MIT, см. [LICENSE](LICENSE).
 
-Оригинальный [MargyCode](https://margy.narez.xyz/app/109) © 2026 Narezany, MIT. Форк Ras4.Code © 2026 ras4ek.
+Ras4.Code © 2026 Ras4 (ras4ek). В основе — открытый код [MargyCode](https://margy.narez.xyz/app/109) (MIT, © 2026 Narezany); текст лицензии сохранён в [LICENSE](LICENSE).
 
 В APK также входят opencode и Bun (MIT), musl (MIT), llama.cpp (MIT), [proot](https://github.com/termux/proot) (GPL-2.0) и talloc (LGPL-3.0) — каждый под своей лицензией. Ras4.Code не связан с opencode, Anthropic, OpenAI, Google или Margy.
