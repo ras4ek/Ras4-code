@@ -14,6 +14,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +24,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.lifecycle.lifecycleScope
 import com.ras4ek.ras4code.Brain
 import kotlinx.coroutines.launch
@@ -39,7 +42,14 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) take(intent)
         setContent {
             Ras4Theme(brain.prefs) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { Root(brain) }
+                val backdrop = activeBackdrop(brain.prefs)
+                Box(Modifier.fillMaxSize()) {
+                    if (backdrop != null) Backdrop(backdrop, MaterialTheme.colorScheme.background.luminance() < 0.5f)
+                    Surface(
+                        Modifier.fillMaxSize(),
+                        color = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.surface,
+                    ) { Root(brain) }
+                }
             }
         }
     }
@@ -57,15 +67,29 @@ class MainActivity : ComponentActivity() {
 
     /** Something shared from another app: a new chat with it in the composer. */
     private fun take(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        val uri = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-            else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        val action = intent?.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val uris = mutableListOf<Uri>()
+        if (action == Intent.ACTION_SEND_MULTIPLE) {
+            val list = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            list?.let { uris.addAll(it) }
+        } else {
+            val uri = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            uri?.let { uris.add(it) }
+        }
         lifecycleScope.launch {
-            val pictures = listOfNotNull(uri?.let { brain.importPicture(it) })
+            val files = mutableListOf<String>()
+            for (u in uris) {
+                val mime = runCatching { contentResolver.getType(u) }.getOrNull().orEmpty()
+                val path = if (mime.startsWith("image/")) (brain.importPicture(u) ?: brain.importFile(u)) else brain.importFile(u)
+                if (path != null) files += path
+            }
             brain.openSession(null)
             brain.screens.clear()
-            brain.shared = text to pictures
+            brain.shared = text to files
         }
     }
 }

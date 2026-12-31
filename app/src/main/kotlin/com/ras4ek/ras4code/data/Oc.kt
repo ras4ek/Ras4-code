@@ -99,7 +99,7 @@ class Message(
     /** user, assistant, or idle (the end of a turn, which carries its error) */
     val role: String,
     val text: String = "",
-    val files: List<String> = emptyList(),
+    val files: List<ChatFile> = emptyList(),
     val parts: List<Part> = emptyList(),
     val model: String? = null,
     val error: String? = null,
@@ -114,7 +114,7 @@ class Message(
         fun error(o: JSONObject?): String? = o?.let { it.str("message") ?: it.str("type") }
 
         /** Turns an attachment opencode keeps (its bytes, and where it came from) into a file the screen can show. */
-        fun from(o: JSONObject, attach: (String, Int, JSONObject) -> String? = { _, _, _ -> null }): Message? {
+        fun from(o: JSONObject, attach: (String, Int, JSONObject) -> ChatFile? = { _, _, _ -> null }): Message? {
             val id = o.str("id") ?: return null
             return when (o.str("type")) {
                 "user" -> Message(id, "user", text = o.str("text") ?: "",

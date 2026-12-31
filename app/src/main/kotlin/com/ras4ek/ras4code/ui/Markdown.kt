@@ -199,10 +199,7 @@ fun Markdown(text: String, modifier: Modifier = Modifier, colour: Color = Materi
 
 @Composable
 private fun CodeBlock(lang: String, code: String) {
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     val highlighted = rememberHighlighted(code, lang)
     val isHtml = lang.trim().lowercase() in setOf("html", "htm", "xhtml") ||
         (lang.isBlank() && Regex("(?i)^\\s*(<!doctype html|<html)").containsMatchIn(code))
@@ -219,10 +216,7 @@ private fun CodeBlock(lang: String, code: String) {
                     Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
                     Text(tr("Превью", "Preview"), Modifier.padding(start = 4.dp))
                 }
-                IconButton(onClick = { clipboard.setText(AnnotatedString(code)); copied = true }) {
-                    Icon(if (copied) Icons.Outlined.Done else Icons.Outlined.ContentCopy, null, Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                CopyIconButton(code, iconSize = 18.dp)
             }
             Text(highlighted, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp, softWrap = false,
                 color = MaterialTheme.colorScheme.onSurface,

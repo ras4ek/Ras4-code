@@ -80,6 +80,7 @@ fun boolProp(description: String): JSONObject =
  * each request so changes of preference take effect without losing the port.
  */
 class BuiltinMcp(private val context: Context) {
+    private val chatTools = ChatTools(context)
     @Volatile private var brain: Brain? = null
     @Volatile var port = 0
         private set
@@ -136,6 +137,7 @@ class BuiltinMcp(private val context: Context) {
         val b = brain
         if (b?.prefs?.phoneControl == true) out.put("phone", remote("phone"))
         out.put("margyt", remote("margyt"))
+        out.put("chat", remote("chat"))
         return out
     }
 
@@ -152,6 +154,7 @@ class BuiltinMcp(private val context: Context) {
         return when (name) {
             "phone" -> if (b.prefs.phoneControl) b.phoneTools.definitions() else emptyList()
             "margyt" -> b.margytTools.definitions(b)
+            "chat" -> chatTools.definitions(b)
             else -> emptyList()
         }
     }
@@ -193,6 +196,7 @@ class BuiltinMcp(private val context: Context) {
             val serverName = when (path) {
                 "/phone" -> "phone"
                 "/margyt" -> "margyt"
+                "/chat" -> "chat"
                 else -> {
                     reply(client, 404, JSONObject().put("error", "not found").toString())
                     return
@@ -260,7 +264,7 @@ class BuiltinMcp(private val context: Context) {
                 ok(jsonOf(
                     "protocolVersion" to version,
                     "capabilities" to jsonOf("tools" to jsonOf("listChanged" to false)),
-                    "serverInfo" to jsonOf("name" to "ras4-$serverName", "version" to "0.2.0"),
+                    "serverInfo" to jsonOf("name" to "ras4-$serverName", "version" to "0.3.0"),
                 ))
             }
             "ping" -> ok(JSONObject())

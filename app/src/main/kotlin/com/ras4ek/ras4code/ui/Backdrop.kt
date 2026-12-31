@@ -1,0 +1,283 @@
+package com.ras4ek.ras4code.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.ras4ek.ras4code.data.Prefs
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.random.Random
+
+/** Which original live background (if any) the chosen theme and background setting give. */
+fun activeBackdrop(prefs: Prefs): String? = when (prefs.background) {
+    "auto" -> when (prefs.theme) {
+        "newyear" -> "newyear"
+        "neon" -> "neon"
+        else -> null
+    }
+    "none", "" -> null
+    "aurora", "neon", "newyear", "stars" -> prefs.background
+    else -> null
+}
+
+private class Star(val x: Float, val y: Float, val r: Float, val phase: Float, val speed: Float)
+private class Flake(val x: Float, val y0: Float, val speed: Float, val phase: Float, val sway: Float)
+private class Bokeh(val x: Float, val y: Float, val r: Float, val phase: Float, val speed: Float, val hue: Int)
+
+private class BackdropData(kind: String) {
+    private val rnd = Random(kind.hashCode() + 42)
+    val stars: List<Star> = List(150) {
+        Star(rnd.nextFloat(), rnd.nextFloat(), rnd.nextFloat() * 1.6f + 0.5f, rnd.nextFloat() * 6.28f, rnd.nextFloat() * 1.8f + 0.4f)
+    }
+    val snow: List<Flake> = List(70) {
+        Flake(rnd.nextFloat(), rnd.nextFloat(), rnd.nextFloat() * 0.055f + 0.03f, rnd.nextFloat() * 6.28f, rnd.nextFloat())
+    }
+    val bokeh: List<Bokeh> = List(16) {
+        Bokeh(rnd.nextFloat(), rnd.nextFloat(), rnd.nextFloat() * 0.08f + 0.04f, rnd.nextFloat() * 6.28f, rnd.nextFloat() * 0.8f + 0.3f, rnd.nextInt(5))
+    }
+}
+
+/**
+ * Original Compose/Canvas live backgrounds. They are drawn on the phone (no images downloaded),
+ * throttled to 24 fps and kept to simple shapes so a weak phone stays cool.
+ */
+@Composable
+fun Backdrop(kind: String, dark: Boolean, modifier: Modifier = Modifier) {
+    var time by remember(kind) { mutableFloatStateOf(0f) }
+    LaunchedEffect(kind) {
+        var prev = withFrameNanos { it }
+        var acc = 0f
+        while (true) {
+            val now = withFrameNanos { it }
+            val dt = ((now - prev).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+            prev = now
+            acc += dt
+            if (acc >= 1f / 24f) {
+                time += acc
+                acc = 0f
+            }
+        }
+    }
+    val data = remember(kind) { BackdropData(kind) }
+    Canvas(modifier.fillMaxSize()) {
+        val t = time
+        when (kind) {
+            "aurora" -> drawAurora(t, dark, data)
+            "neon" -> drawNeon(t, dark)
+            "newyear" -> drawNewYear(t, dark, data)
+            "stars" -> drawStars(t, dark, data)
+        }
+    }
+}
+
+private fun DrawScope.drawAurora(t: Float, dark: Boolean, data: BackdropData) {
+    val top = if (dark) Color(0xFF050B12) else Color(0xFFF3F8FC)
+    val mid = if (dark) Color(0xFF07131A) else Color(0xFFEDF7F5)
+    drawRect(Brush.verticalGradient(listOf(top, mid, top)))
+    if (dark) for (s in data.stars) {
+        val a = 0.2f + 0.35f * (0.5f + 0.5f * sin(t * s.speed + s.phase))
+        drawCircle(Color.White.copy(alpha = a), s.r * size.width * 0.0012f, Offset(s.x * size.width, s.y * size.height * 0.7f))
+    }
+    val colors = listOf(Color(0xFF2DD4BF), Color(0xFF8B5CF6), Color(0xFF38BDF8), Color(0xFFF472B6), Color(0xFF34D399))
+    val boost = if (dark) 0.23f else 0.18f
+    for (i in 0 until 5) {
+        val ang = t * (0.07f + i * 0.013f) + i * 1.7f
+        val cx = (0.5f + 0.34f * cos(ang + i)) * size.width
+        val cy = (0.42f + 0.22f * sin(ang * 1.23f + i * 0.8f)) * size.height
+        val r = size.minDimension * (0.52f + 0.10f * sin(t * 0.11f + i))
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(colors[i].copy(alpha = boost), colors[i].copy(alpha = boost * 0.45f), Color.Transparent),
+                center = Offset(cx, cy), radius = r,
+            ),
+            radius = r, center = Offset(cx, cy),
+        )
+    }
+    val ribbon = Path()
+    val yBase = size.height * 0.32f
+    for (x in 0..20) {
+        val fx = x / 20f
+        val y = yBase + sin(fx * 6.2f + t * 0.5f) * size.height * 0.05f + sin(fx * 11f - t * 0.3f) * size.height * 0.02f
+        if (x == 0) ribbon.moveTo(fx * size.width, y) else ribbon.lineTo(fx * size.width, y)
+    }
+    drawPath(ribbon, color = Color(0xFF5EEAD4).copy(alpha = if (dark) 0.15f else 0.20f),
+        style = Stroke(width = size.height * 0.045f, cap = StrokeCap.Round))
+}
+
+private fun DrawScope.drawNeon(t: Float, dark: Boolean) {
+    val top = if (dark) Color(0xFF12021F) else Color(0xFFF6ECFF)
+    val skyBottom = if (dark) Color(0xFF2A0B3D) else Color(0xFFFFD9F2)
+    val horizon = size.height * 0.48f
+    val floorTop = if (dark) Color(0xFF12041E) else Color(0xFFFBE9FF)
+    val floorBottom = if (dark) Color(0xFF06010C) else Color(0xFFFFF7FE)
+    drawRect(Brush.verticalGradient(listOf(top, skyBottom), startY = 0f, endY = horizon), size = Size(size.width, horizon))
+    drawRect(Brush.verticalGradient(listOf(floorTop, floorBottom), startY = horizon, endY = size.height),
+        topLeft = Offset(0f, horizon), size = Size(size.width, size.height - horizon))
+    // Sun with retro stripes.
+    val c = Offset(size.width * 0.5f, horizon - size.height * 0.085f)
+    val sunR = size.width * 0.24f
+    drawCircle(
+        Brush.linearGradient(listOf(Color(0xFFFFE066), Color(0xFFFF6B9A), Color(0xFFFF2D95)),
+            start = Offset(c.x, c.y - sunR), end = Offset(c.x, c.y + sunR)),
+        radius = sunR, center = c,
+    )
+    val stripe = if (dark) Color(0xFF260A38) else Color(0xFFF3D7F5)
+    for (i in 0 until 6) {
+        val fy = c.y + sunR * (0.05f + i * 0.17f)
+        val hgt = sunR * (0.025f + i * 0.012f)
+        drawRect(stripe.copy(alpha = 0.92f), topLeft = Offset(c.x - sunR, fy), size = Size(sunR * 2, hgt))
+    }
+    drawLine(Color(0xFFFF2D95).copy(alpha = if (dark) 0.85f else 0.6f), Offset(0f, horizon), Offset(size.width, horizon), strokeWidth = 3f)
+    // Perspective floor grid.
+    val vx = size.width * 0.5f
+    val lineColor = if (dark) Color(0xFF00F0FF) else Color(0xFF9D4EDD)
+    for (i in -8..8) {
+        val bx = vx + i * size.width * 0.19f
+        drawLine(lineColor.copy(alpha = 0.30f), Offset(vx + i * size.width * 0.012f, horizon), Offset(bx, size.height), strokeWidth = 1.6f)
+    }
+    val scroll = (t * 0.4f) % 1f
+    for (i in 0 until 13) {
+        val f = (i + scroll) / 13f
+        val y = horizon + (f * f * 1.05f) * (size.height - horizon)
+        val alpha = (0.15f + 0.55f * f).coerceAtMost(0.8f)
+        drawLine(Color(0xFFFF3DDA).copy(alpha = alpha), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.2f + f * 2.2f)
+    }
+    drawCircle(
+        Brush.radialGradient(listOf(Color(0xFFFF2D95).copy(alpha = if (dark) 0.22f else 0.16f), Color.Transparent), center = Offset(vx, horizon), radius = size.width * 0.6f),
+        radius = size.width * 0.6f, center = Offset(vx, horizon),
+    )
+}
+
+private fun DrawScope.drawNewYear(t: Float, dark: Boolean, data: BackdropData) {
+    val top = if (dark) Color(0xFF050817) else Color(0xFFEAF2FF)
+    val mid = if (dark) Color(0xFF0A1230) else Color(0xFFF6FAFF)
+    val bottom = if (dark) Color(0xFF040611) else Color(0xFFE8F0FB)
+    drawRect(Brush.verticalGradient(listOf(top, mid, bottom)))
+    for (s in data.stars) {
+        val a = 0.2f + 0.5f * (0.5f + 0.5f * sin(t * s.speed + s.phase))
+        val col = if (dark) Color.White.copy(alpha = a) else Color(0xFF3B5BDB).copy(alpha = a * 0.5f)
+        drawCircle(col, s.r * size.width * 0.0012f, Offset(s.x * size.width, s.y * size.height * 0.75f))
+    }
+    drawCircle(Brush.radialGradient(listOf(Color(0xFF2563EB).copy(alpha = if (dark) 0.22f else 0.12f), Color.Transparent), center = Offset(size.width * 0.2f, size.height * 0.75f), radius = size.width * 0.8f), size.width * 0.8f, Offset(size.width * 0.2f, size.height * 0.75f))
+    drawCircle(Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = if (dark) 0.18f else 0.10f), Color.Transparent), center = Offset(size.width * 0.85f, size.height * 0.65f), radius = size.width * 0.7f), size.width * 0.7f, Offset(size.width * 0.85f, size.height * 0.65f))
+    // Warm bokeh drifting up.
+    val bokehColors = listOf(Color(0xFFFFD166), Color(0xFFFF6B81), Color(0xFF7CFFCB), Color(0xFF8AB4FF), Color(0xFFFFA94D))
+    for (b in data.bokeh) {
+        val driftX = ((b.x + 0.04f * sin(t * b.speed + b.phase)) % 1f + 1f) % 1f
+        val driftY = ((b.y - t * 0.006f * b.speed) % 1f + 1f) % 1f
+        val c = Offset(driftX * size.width, driftY * size.height)
+        val col = bokehColors[b.hue % bokehColors.size]
+        val a = (0.10f + 0.10f * (0.5f + 0.5f * sin(t * 0.6f + b.phase))) * if (dark) 1f else 0.7f
+        val r = b.r * size.minDimension
+        drawCircle(Brush.radialGradient(listOf(col.copy(alpha = a * 2f), col.copy(alpha = a * 0.7f), Color.Transparent), center = c, radius = r), r, c)
+    }
+    // Fireworks: three bursts on a loop.
+    val fwColors = listOf(Color(0xFFFFD166), Color(0xFFFF5C8A), Color(0xFF5EEAD4))
+    for (b in 0 until 3) {
+        val life = 1.35f
+        val age = (t + b * 1.55f) % 4.2f
+        if (age < life) {
+            val f = age / life
+            val cx = size.width * (0.25f + 0.25f * b)
+            val cy = size.height * (0.20f + 0.06f * (b % 2))
+            val radius = size.width * (0.17f + 0.03f * b) * (1f - (1f - f).pow(2f))
+            val alpha = (1f - f).coerceIn(0f, 1f)
+            val col = fwColors[b]
+            for (i in 0 until 18) {
+                val ang = i * (2f * PI.toFloat() / 18f)
+                val innerX = cx + cos(ang) * radius * 0.78f
+                val innerY = cy + sin(ang) * radius * 0.78f + f * f * size.height * 0.03f
+                val px = cx + cos(ang) * radius
+                val py = cy + sin(ang) * radius + f * f * size.height * 0.04f
+                drawLine(col.copy(alpha = alpha * 0.55f), Offset(innerX, innerY), Offset(px, py), strokeWidth = 2.4f, cap = StrokeCap.Round)
+                drawCircle(col.copy(alpha = alpha), 2.6f, Offset(px, py))
+            }
+            drawCircle(Color.White.copy(alpha = alpha * 0.8f), 2f, Offset(cx, cy))
+        }
+    }
+    // Garland across the top.
+    val bulbs = 13
+    val baseY = size.height * 0.045f
+    val sag = size.height * 0.045f
+    val garlandColors = listOf(Color(0xFFFFD166), Color(0xFFFF5C8A), Color(0xFF5EEAD4), Color(0xFF7CFFCB), Color(0xFF8AB4FF))
+    val path = Path()
+    for (i in 0..60) {
+        val f = i / 60f
+        val x = size.width * f
+        val y = baseY + sin(f * PI.toFloat()) * sag
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(path, color = Color(0xFF94A3B8).copy(alpha = 0.45f), style = Stroke(width = 2.4f))
+    for (i in 0 until bulbs) {
+        val f = (i + 0.5f) / bulbs
+        val x = size.width * f
+        val y = baseY + sin(f * PI.toFloat()) * sag + size.height * 0.006f
+        val tw = 0.55f + 0.45f * (0.5f + 0.5f * sin(t * 2.1f + i * 1.4f))
+        val col = garlandColors[i % garlandColors.size]
+        val r = size.width * 0.0105f
+        drawCircle(Brush.radialGradient(listOf(col.copy(alpha = 0.45f * tw), Color.Transparent), center = Offset(x, y), radius = r * 3.2f), r * 3.2f, Offset(x, y))
+        drawCircle(col.copy(alpha = 0.95f * tw), r, Offset(x, y))
+        drawCircle(Color.White.copy(alpha = 0.55f * tw), r * 0.35f, Offset(x - r * 0.25f, y - r * 0.25f))
+    }
+    // Snow.
+    for (s in data.snow) {
+        val y = ((s.y0 + t * s.speed) % 1f) * size.height
+        val rawX = s.x * size.width + sin(t * 0.7f + s.phase) * s.sway * size.width * 0.04f
+        val x = ((rawX % size.width) + size.width) % size.width
+        val radius = size.width * (0.0014f + s.sway * 0.0018f)
+        val alpha = (if (dark) 0.85f else 0.5f) * (0.55f + 0.45f * s.sway)
+        val col = if (dark) Color.White.copy(alpha = alpha) else Color(0xFF4C6EF5).copy(alpha = alpha)
+        drawCircle(col, radius, Offset(x, y))
+    }
+}
+
+private fun DrawScope.drawStars(t: Float, dark: Boolean, data: BackdropData) {
+    val top = if (dark) Color(0xFF03050C) else Color(0xFFEFF4FF)
+    val mid = if (dark) Color(0xFF0B1026) else Color(0xFFE8EEFF)
+    val bottom = if (dark) Color(0xFF050814) else Color(0xFFF7FAFF)
+    drawRect(Brush.verticalGradient(listOf(top, mid, bottom)))
+    drawCircle(
+        Brush.radialGradient(listOf(Color(0xFF6366F1).copy(alpha = if (dark) 0.18f else 0.12f), Color(0xFF8B5CF6).copy(alpha = if (dark) 0.08f else 0.06f), Color.Transparent), center = Offset(size.width * 0.7f, size.height * 0.35f), radius = size.width * 0.7f),
+        size.width * 0.7f, Offset(size.width * 0.7f, size.height * 0.35f),
+    )
+    val starColor = if (dark) Color.White else Color(0xFF1E3A8A)
+    for (s in data.stars) {
+        val drift = (s.x + t * 0.0015f * s.speed) % 1f
+        val tw = 0.35f + 0.6f * (0.5f + 0.5f * sin(t * s.speed * 1.7f + s.phase))
+        val pos = Offset(drift * size.width, s.y * size.height)
+        val r = s.r * size.width * 0.0014f
+        drawCircle(starColor.copy(alpha = (tw * if (dark) 0.9f else 0.65f).toFloat()), r, pos)
+        if (s.r > 1.7f) drawCircle(starColor.copy(alpha = (tw * 0.18f).toFloat()), r * 3.2f, pos)
+    }
+    val p = (t % 4.6f) / 4.6f
+    if (p < 0.22f) {
+        val f = p / 0.22f
+        val x = size.width * (0.15f + 0.75f * f)
+        val y = size.height * (0.12f + 0.28f * f)
+        val tail = size.width * 0.16f
+        val col = if (dark) Color.White else Color(0xFF1E40AF)
+        val a = ((1f - f).coerceIn(0f, 1f))
+        drawLine(
+            Brush.linearGradient(listOf(col.copy(alpha = 0f), col.copy(alpha = a * 0.95f)), start = Offset(x - tail, y - tail * 0.36f), end = Offset(x, y)),
+            Offset(x - tail, y - tail * 0.36f), Offset(x, y), strokeWidth = 3f, cap = StrokeCap.Round,
+        )
+        drawCircle(col.copy(alpha = a * 0.9f), 2.6f, Offset(x, y))
+    }
+}

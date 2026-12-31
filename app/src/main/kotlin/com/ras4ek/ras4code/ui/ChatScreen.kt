@@ -1,6 +1,7 @@
 package com.ras4ek.ras4code.ui
 
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,6 +20,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -43,6 +46,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -58,6 +62,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,6 +84,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -94,6 +100,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ras4ek.ras4code.Brain
+import com.ras4ek.ras4code.data.ChatFile
 import com.ras4ek.ras4code.data.Message
 import com.ras4ek.ras4code.data.Part
 import com.ras4ek.ras4code.data.str
@@ -109,6 +117,8 @@ import com.ras4ek.ras4code.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
 
 fun thinkingLabel(v: String) = when (v) {
     "" -> tr("Авто", "Auto")
@@ -130,15 +140,34 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     val running = id != null && brain.busy[id] == true
     var picker by remember { mutableStateOf(false) }
     var text by remember(id) { mutableStateOf("") }
-    val pictures = remember(id) { mutableStateListOf<String>() }
+    val attachments = remember(id) { mutableStateListOf<String>() }
+    var importing by remember(id) { mutableIntStateOf(0) }
+    var viewing by remember { mutableStateOf<ChatFile?>(null) }
     var editing by remember(id) { mutableStateOf<Message?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     LaunchedEffect(brain.shared) {
         val s = brain.shared ?: return@LaunchedEffect
         text = s.first
-        pictures.addAll(s.second)
+        attachments.addAll(s.second)
         brain.shared = null
+    }
+
+    fun addUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            importing++
+            try {
+                for (u in uris) {
+                    val mime = runCatching { context.contentResolver.getType(u) }.getOrNull().orEmpty()
+                    val path = if (mime.startsWith("image/")) (brain.importPicture(u) ?: brain.importFile(u)) else brain.importFile(u)
+                    if (path != null && path !in attachments) attachments += path
+                }
+            } finally {
+                importing--
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -172,7 +201,7 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
             val shown = brain.shown()
             when {
                 !brain.ready -> Starting(brain)
-                id == null || shown.isEmpty() -> Welcome(brain)
+                id == null || shown.isEmpty() -> Welcome(brain, onSuggestion = { text = it })
                 else -> {
                     val list = rememberLazyListState()
                     LaunchedEffect(shown.size) { list.animateScrollToItem(0) }
@@ -188,9 +217,11 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
                         if (running && shown.last().role != "assistant") item(key = "dots") { Dots() }
                         items(reversed, key = { it.id }) { m ->
                             when (m.role) {
-                                "user" -> UserBubble(m, onEdit = { editing = m; text = m.text })
+                                "user" -> UserBubble(m, onOpen = { viewing = it },
+                                    onEdit = { editing = m; text = m.text; attachments.clear() })
                                 "assistant" -> Answer(m, live = running && !m.done,
-                                    last = !running && m.id == lastAnswer, again = { brain.again() })
+                                    last = !running && m.id == lastAnswer, again = { brain.again() },
+                                    onOpen = { viewing = it })
                                 "idle" -> if (m.error != null) ErrorCard(m.error) else if (m.outcome == "interrupted")
                                     Text(tr("Остановлено", "Stopped"), style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.outline)
@@ -205,16 +236,19 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
             brain = brain,
             text = text,
             onText = { text = it },
-            pictures = pictures,
+            attachments = attachments,
+            importing = importing,
             editing = editing,
-            cancelEdit = { editing = null; text = "" },
+            cancelEdit = { editing = null; text = ""; attachments.clear() },
             running = running,
-            onPick = { uris -> scope.launch { for (u in uris) brain.importPicture(u)?.let { pictures += it } } },
+            onPickPictures = { addUris(it) },
+            onPickFiles = { addUris(it) },
+            onOpenFile = { viewing = it },
             send = {
                 val e = editing
-                if (e != null) brain.resend(e, text) else brain.send(text, pictures.toList())
+                if (e != null) brain.resend(e, text) else brain.send(text, attachments.toList())
                 text = ""
-                pictures.clear()
+                attachments.clear()
                 editing = null
             },
             stop = { brain.stop() },
@@ -222,6 +256,7 @@ fun ChatScreen(brain: Brain, openDrawer: () -> Unit) {
     }
 
     if (picker) ModelSheet(brain) { picker = false }
+    viewing?.let { FileViewerDialog(it) { viewing = null } }
     Asks(brain)
     brain.notice?.let { n ->
         AlertDialog(
@@ -256,19 +291,28 @@ private fun Starting(brain: Brain) {
 }
 
 @Composable
-private fun Welcome(brain: Brain) {
-    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
+private fun Welcome(brain: Brain, onSuggestion: (String) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
         Logo(72)
-        Spacer(Modifier.height(20.dp))
-        Text(tr("Чем помочь?", "How can I help?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(16.dp))
+        Text(tr("Чем помочь?", "How can I help?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         if (brain.integrations.none { it.connected }) {
             Spacer(Modifier.height(8.dp))
             Text(tr("Бесплатные модели opencode работают сразу. Для остальных подключите OpenCode Go, Zen или другого провайдера.",
                 "opencode's free models work right away. For the rest, connect OpenCode Go, Zen or another provider."),
                 textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             OutlinedButton({ brain.screens.add("providers") }) { Text(tr("Провайдеры", "Providers")) }
+        }
+        Spacer(Modifier.height(16.dp))
+        val tips = listOf(
+            tr("Что ты умеешь?", "What can you do?"),
+            tr("Прикрепи файл и разбери его", "Attach a file and look at it"),
+            tr("Напиши пример на Kotlin", "Write a Kotlin example"),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            for (t in tips) AssistChip(onClick = { onSuggestion(t) }, label = { Text(t) })
         }
     }
 }
@@ -292,15 +336,21 @@ fun Thumb(path: String, size: Int, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun UserBubble(m: Message, onEdit: () -> Unit) {
+private fun UserBubble(m: Message, onOpen: (ChatFile) -> Unit, onEdit: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var menu by remember { mutableStateOf(false) }
-    val pictures = m.files
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        if (pictures.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-            for (p in pictures) Thumb(p, 120)
+        if (m.files.isNotEmpty()) FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (f in m.files) {
+                if (f.isImage && !f.isSvg) Thumb(f.path, 132, Modifier.clip(RoundedCornerShape(14.dp)).clickable { onOpen(f) })
+                else FileCard(f, user = true, onClick = { onOpen(f) })
+            }
         }
         if (m.text.isNotEmpty()) Box {
             val shape = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)
@@ -312,7 +362,8 @@ private fun UserBubble(m: Message, onEdit: () -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp))
             }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(text = { Text(tr("Копировать", "Copy")) }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                DropdownMenuItem(text = { Text(tr("Копировать", "Copy")) },
+                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = Ras4Copy) },
                     onClick = { clipboard.setText(AnnotatedString(m.text)); menu = false })
                 DropdownMenuItem(text = { Text(tr("Изменить", "Edit")) }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                     onClick = { menu = false; onEdit() })
@@ -421,8 +472,28 @@ private fun ToolCard(t: Part.Tool) {
     }
 }
 
+/** A chat_send_file tool result, turned back into the file card the agent wanted to show. */
+private fun sentFile(t: Part.Tool): Pair<ChatFile, String?>? {
+    if (t.status != "completed") return null
+    if (!t.name.contains("send_file", ignoreCase = true)) return null
+    val out = t.output.trim()
+    val start = out.indexOf('{')
+    val end = out.lastIndexOf('}')
+    if (start < 0 || end <= start) return null
+    val json = runCatching { JSONObject(out.substring(start, end + 1)) }.getOrNull() ?: return null
+    if (!json.optBoolean("ok")) return null
+    val path = json.str("path")?.takeIf { it.isNotBlank() } ?: return null
+    val file = File(path)
+    if (!file.isFile) return null
+    val name = json.str("name")?.takeIf { it.isNotBlank() } ?: file.name
+    val mime = json.str("mime")?.takeIf { it.isNotBlank() } ?: ChatFile.mimeOf(name)
+    val size = json.optLong("size", file.length()).takeIf { it > 0 } ?: file.length()
+    val caption = json.str("caption")?.takeIf { it.isNotBlank() }
+    return ChatFile(file.absolutePath, name, mime, size) to caption
+}
+
 @Composable
-private fun Answer(m: Message, live: Boolean, last: Boolean, again: () -> Unit) {
+private fun Answer(m: Message, live: Boolean, last: Boolean, again: () -> Unit, onOpen: (ChatFile) -> Unit) {
     val clipboard = LocalClipboardManager.current
     val text = m.parts.filterIsInstance<Part.Text>().joinToString("\n\n") { it.text }.trim()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -440,7 +511,11 @@ private fun Answer(m: Message, live: Boolean, last: Boolean, again: () -> Unit) 
                         if (rest.isNotEmpty()) SelectionContainer { Markdown(rest) }
                     } else if (p.text.isNotBlank()) SelectionContainer { Markdown(p.text.trim()) }
                 }
-                is Part.Tool -> ToolCard(p)
+                is Part.Tool -> {
+                    val sent = sentFile(p)
+                    if (sent != null) FileCard(sent.first, caption = sent.second, agent = true, onClick = { onOpen(sent.first) })
+                    else ToolCard(p)
+                }
             }
         }
         if (live && m.parts.isEmpty()) Dots()
@@ -448,9 +523,7 @@ private fun Answer(m: Message, live: Boolean, last: Boolean, again: () -> Unit) 
         if (!live && (text.isNotEmpty() || last)) Row(verticalAlignment = Alignment.CenterVertically) {
             val small = Modifier.size(36.dp)
             val tint = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (text.isNotEmpty()) IconButton({ clipboard.setText(AnnotatedString(text)) }, small, colors = tint) {
-                Icon(Icons.Outlined.ContentCopy, tr("Копировать", "Copy"), Modifier.size(18.dp))
-            }
+            if (text.isNotEmpty()) CopyIconButton(text, small, iconSize = 18.dp)
             if (last) IconButton(again, small, colors = tint) {
                 Icon(Icons.Outlined.Refresh, tr("Ответить заново", "Answer again"), Modifier.size(19.dp))
             }
@@ -467,17 +540,22 @@ private fun Composer(
     brain: Brain,
     text: String,
     onText: (String) -> Unit,
-    pictures: MutableList<String>,
+    attachments: MutableList<String>,
+    importing: Int,
     editing: Message?,
     cancelEdit: () -> Unit,
     running: Boolean,
-    onPick: (List<android.net.Uri>) -> Unit,
+    onPickPictures: (List<Uri>) -> Unit,
+    onPickFiles: (List<Uri>) -> Unit,
+    onOpenFile: (ChatFile) -> Unit,
     send: () -> Unit,
     stop: () -> Unit,
 ) {
     val model = brain.currentModel()
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { onPick(it) }
-    val canSend = brain.ready && model != null && (text.isNotBlank() || pictures.isNotEmpty())
+    val pickPictures = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { onPickPictures(it) }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { onPickFiles(it) }
+    var attachMenu by remember { mutableStateOf(false) }
+    val canSend = brain.ready && model != null && (text.isNotBlank() || attachments.isNotEmpty() || editing != null)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(28.dp),
@@ -492,13 +570,37 @@ private fun Composer(
                     IconButton(cancelEdit, Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, tr("Отмена", "Cancel"), Modifier.size(18.dp)) }
                 }
             }
-            if (pictures.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (p in pictures.toList()) Box {
-                    Thumb(p, 64)
-                    Surface(color = Color.Black.copy(alpha = 0.55f), shape = CircleShape,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).clickable { pictures.remove(p) }) {
-                        Icon(Icons.Outlined.Close, null, tint = Color.White, modifier = Modifier.padding(3.dp))
+            if (editing == null && (attachments.isNotEmpty() || importing > 0)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (p in attachments.toList()) {
+                        val file = ChatFile.of(p)
+                        if (file != null && !(file.isImage && !file.isSvg)) {
+                            FileCard(
+                                file, dense = true, onClick = { onOpenFile(file) },
+                                trailing = {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.45f), shape = CircleShape,
+                                        modifier = Modifier.size(24.dp).clip(CircleShape).clickable { attachments.remove(p) },
+                                    ) { Icon(Icons.Outlined.Close, null, tint = Color.White, modifier = Modifier.padding(5.dp)) }
+                                },
+                            )
+                        } else Box {
+                            Thumb(p, 64)
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f), shape = CircleShape,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).clickable { attachments.remove(p) },
+                            ) { Icon(Icons.Outlined.Close, null, tint = Color.White, modifier = Modifier.padding(3.dp)) }
+                        }
+                    }
+                    if (importing > 0) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            tr("Добавляю…", "Adding…"), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp),
+                        )
                     }
                 }
             }
@@ -514,9 +616,24 @@ private fun Composer(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (model?.images == true && editing == null) IconButton({
-                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }) { Icon(Icons.Outlined.AddPhotoAlternate, tr("Картинка", "Picture")) }
+                if (editing == null) Box {
+                    IconButton({ attachMenu = true }) { Icon(Icons.Outlined.AttachFile, tr("Прикрепить", "Attach")) }
+                    DropdownMenu(attachMenu, { attachMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(tr("Фото и картинки", "Photos and images")) },
+                            leadingIcon = { Icon(Icons.Outlined.AddPhotoAlternate, null) },
+                            onClick = {
+                                attachMenu = false
+                                pickPictures.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(tr("Любой файл", "Any file")) },
+                            leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                            onClick = { attachMenu = false; pickFiles.launch(arrayOf("*/*")) },
+                        )
+                    }
+                }
                 if (model != null && model.variants.isNotEmpty()) ThinkingChip(brain)
                 if (model != null && brain.isLocal(model)) {
                     val tools = brain.prefs.localTools

@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ras4ek.ras4code.data.Ask
+import com.ras4ek.ras4code.data.ChatFile
 import com.ras4ek.ras4code.data.Integration
 import com.ras4ek.ras4code.data.Message
 import com.ras4ek.ras4code.data.Model
@@ -375,18 +376,23 @@ class Brain(app: Application) : AndroidViewModel(app) {
         if (open == id) messages = list
     }
 
-    /** The picture itself when it is still on the phone, else its bytes from opencode written to the cache once. */
-    private fun attachment(message: String, index: Int, f: JSONObject): String? {
-        if (f.str("mime")?.startsWith("image/") == false) return null
-        f.optJSONObject("source")?.str("uri")?.takeIf { it.startsWith("file://") }?.removePrefix("file://")
-            ?.let { if (File(it).exists()) return it }
+    /** The file itself when it is still on the phone, else its bytes from opencode written to the cache once. */
+    private fun attachment(message: String, index: Int, f: JSONObject): ChatFile? {
+        val sourceName = f.str("name")?.takeIf { it.isNotBlank() } ?: "file"
+        val mime = f.str("mime")?.takeIf { it.isNotBlank() } ?: ChatFile.mimeOf(sourceName)
+        val src = f.optJSONObject("source")?.str("uri")?.takeIf { it.startsWith("file://") }?.removePrefix("file://")
+        if (src != null) {
+            val existing = File(src)
+            if (existing.isFile) return ChatFile(existing.absolutePath, sourceName, mime, existing.length())
+        }
         val data = f.str("data") ?: return null
-        val out = File(ctx.cacheDir, "attachments/${message}_$index")
+        val safe = safeName(sourceName)
+        val out = File(ctx.cacheDir, "attachments/${message}_$index/$safe")
         if (!out.exists()) runCatching {
             out.parentFile?.mkdirs()
             out.writeBytes(android.util.Base64.decode(data, android.util.Base64.DEFAULT))
         }
-        return out.absolutePath.takeIf { out.exists() }
+        return if (out.isFile) ChatFile(out.absolutePath, sourceName, mime, out.length()) else null
     }
 
     private suspend fun loadAsks() {
@@ -587,7 +593,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(text: String, pictures: List<String>) {
+    fun send(text: String, files: List<String>) {
         val m = currentModel() ?: return
         viewModelScope.launch {
             guard {
@@ -606,18 +612,18 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 if (session(id)?.agent != null && session(id)?.agent != agentFor(m)) {
                     runCatching { api.post("/api/session/$id/agent", jsonOf("agent" to agentFor(m))) }
                 }
-                prompt(id, text, pictures)
+                prompt(id, text, files)
                 loadSessions()
                 loadMessages(id)
             }
         }
     }
 
-    private suspend fun prompt(id: String, text: String, pictures: List<String>) {
-        val files = JSONArray()
-        for (p in pictures) files.put(jsonOf("uri" to "file://$p", "name" to File(p).name))
+    private suspend fun prompt(id: String, text: String, files: List<String>) {
+        val list = JSONArray()
+        for (p in files) list.put(jsonOf("uri" to "file://$p", "name" to File(p).name))
         busy[id] = true
-        api.post("/api/session/$id/prompt", jsonOf("text" to text.trim(), "files" to files.takeIf { it.length() > 0 }))
+        api.post("/api/session/$id/prompt", jsonOf("text" to text.trim(), "files" to list.takeIf { it.length() > 0 }))
     }
 
     fun stop() {
@@ -633,7 +639,7 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 api.post("/api/session/$id/revert/stage", jsonOf("messageID" to user.id))
                 api.post("/api/session/$id/revert/commit")
                 live.clear()
-                prompt(id, text, user.files.filter { File(it).exists() })
+                prompt(id, text, user.files.map { it.path }.filter { File(it).isFile })
                 loadMessages(id)
             }
         }
@@ -902,9 +908,21 @@ class Brain(app: Application) : AndroidViewModel(app) {
         loadProviders()
     }
 
-    // ---- pictures ----
+    // ---- attached files ----
 
-    /** Copies a picture into the app, no bigger than models look at anyway. */
+    private fun displayName(uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/')
+
+    private fun safeName(raw: String): String {
+        val cleaned = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\x00-\\x1F<>:\"|?*]"), "_").trim().trim('.')
+        return cleaned.ifBlank { "file" }.take(120)
+    }
+
+    /** Copies a picture into the app, downscaled to what models look at anyway, keeping a readable file name. */
     suspend fun importPicture(uri: Uri): String? = withContext(Dispatchers.IO) {
         runCatching {
             val bitmap = if (Build.VERSION.SDK_INT >= 28) {
@@ -921,10 +939,51 @@ class Brain(app: Application) : AndroidViewModel(app) {
                 val side = maxOf(raw.width, raw.height)
                 if (side > 1568) Bitmap.createScaledBitmap(raw, raw.width * 1568 / side, raw.height * 1568 / side, true) else raw
             }
-            val dir = File(ctx.filesDir, "media").apply { mkdirs() }
-            val out = File(dir, UUID.randomUUID().toString() + ".jpg")
+            val base = displayName(uri)?.substringBeforeLast('.')?.let { safeName(it) }?.takeIf { it.isNotBlank() && it != "file" } ?: "image"
+            val dir = File(ctx.filesDir, "chat_uploads/${UUID.randomUUID()}").apply { mkdirs() }
+            val out = File(dir, "$base.jpg")
             out.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             out.absolutePath
         }.getOrNull()
+    }
+
+    /** Copies any file the person picked into the app (opencode attachments are limited to 20 MB). */
+    suspend fun importFile(uri: Uri): String? = withContext(Dispatchers.IO) {
+        val original = displayName(uri)?.let { safeName(it) } ?: "file-${System.currentTimeMillis()}"
+        val dir = File(ctx.filesDir, "chat_uploads/${UUID.randomUUID()}").apply { mkdirs() }
+        val out = File(dir, original)
+        try {
+            val limit = 20L * 1024 * 1024
+            val input = ctx.contentResolver.openInputStream(uri) ?: error(tr("Не удалось открыть файл", "Couldn't open the file"))
+            var tooBig = false
+            input.use { ins ->
+                out.outputStream().use { outs ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > limit) { tooBig = true; break }
+                        outs.write(buf, 0, n)
+                    }
+                }
+            }
+            if (tooBig) {
+                out.parentFile?.deleteRecursively()
+                withContext(Dispatchers.Main) {
+                    notice = tr("Файл больше 20 МБ: opencode не принимает такие вложения.",
+                        "The file is over 20 MB: opencode doesn't accept attachments that big.")
+                }
+                null
+            } else out.absolutePath
+        } catch (e: Throwable) {
+            out.parentFile?.deleteRecursively()
+            withContext(Dispatchers.Main) {
+                notice = tr("Не получилось прикрепить файл: ${e.message ?: "ошибка"}",
+                    "Couldn't attach the file: ${e.message ?: "error"}")
+            }
+            null
+        }
     }
 }

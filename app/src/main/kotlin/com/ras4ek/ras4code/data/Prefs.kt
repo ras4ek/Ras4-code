@@ -13,6 +13,8 @@ data class Prefs(
     /** Chosen variant (thinking level) per model ref; missing means the model's default. */
     val variants: Map<String, String> = emptyMap(),
     val theme: String = "amoled",
+    /** Live background: auto (follows the theme), none, aurora, neon, newyear or stars. */
+    val background: String = "auto",
     /** Last opened chat, restored on the next launch so a running answer is picked up where it was left. */
     val lastSession: String = "",
     /** Control of the phone is switched on in settings; tools appear only while it is. */
@@ -35,6 +37,7 @@ data class Prefs(
         "recent" to JSONArray(recent),
         "variants" to JSONObject(variants),
         "theme" to theme,
+        "background" to background,
         "lastSession" to lastSession,
         "phoneControl" to phoneControl,
         "dynamic" to dynamic,
@@ -56,6 +59,7 @@ data class Prefs(
                 recent = o.optJSONArray("recent").strings(),
                 variants = o.optJSONObject("variants")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } } ?: emptyMap(),
                 theme = o.str("theme") ?: "amoled",
+                background = o.str("background") ?: "auto",
                 lastSession = o.str("lastSession") ?: "",
                 phoneControl = o.optBoolean("phoneControl"),
                 dynamic = o.optBoolean("dynamic"),

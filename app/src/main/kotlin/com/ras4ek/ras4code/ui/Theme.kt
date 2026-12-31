@@ -3,6 +3,7 @@ package com.ras4ek.ras4code.ui
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -10,10 +11,46 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.ras4ek.ras4code.R
 import com.ras4ek.ras4code.data.Prefs
 
 // Ras4.Code accent: neon mint-cyan.
 val Ras4Accent = Color(0xFF5EEAD4)
+// Red for every copy control.
+val Ras4Copy = Color(0xFFFF3D5A)
+
+// Rubik bundled as static TTFs so titles are bold even on Android 11.
+val Rubik = FontFamily(
+    Font(R.font.rubik_regular, FontWeight.Normal),
+    Font(R.font.rubik_medium, FontWeight.Medium),
+    Font(R.font.rubik_bold, FontWeight.SemiBold),
+    Font(R.font.rubik_bold, FontWeight.Bold),
+    Font(R.font.rubik_black, FontWeight.ExtraBold),
+    Font(R.font.rubik_black, FontWeight.Black),
+)
+
+private val Ras4Typography = Typography(
+    displayLarge = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Black, fontSize = 54.sp, lineHeight = 62.sp, letterSpacing = (-0.5).sp),
+    displayMedium = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Black, fontSize = 44.sp, lineHeight = 52.sp),
+    displaySmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 36.sp, lineHeight = 44.sp),
+    headlineLarge = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 40.sp),
+    headlineMedium = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 36.sp),
+    headlineSmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 32.sp),
+    titleLarge = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp),
+    titleMedium = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.1.sp),
+    titleSmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
+    bodyLarge = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.15.sp),
+    bodyMedium = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
+    bodySmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 17.sp, letterSpacing = 0.15.sp),
+    labelLarge = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.1.sp),
+    labelMedium = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.2.sp),
+    labelSmall = TextStyle(fontFamily = Rubik, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp, letterSpacing = 0.2.sp),
+)
 
 private val Light = lightColorScheme(
     primary = Color(0xFF0F766E), onPrimary = Color.White,
@@ -55,22 +92,65 @@ private val Amoled = darkColorScheme(
     error = Color(0xFFFF8A8A), onError = Color(0xFF3B0000),
     errorContainer = Color(0xFF3A1414), onErrorContainer = Color(0xFFFFDAD6),
 )
+// New Year: deep sapphire night, warm gold, coral and mint lights.
+private val NewYear = darkColorScheme(
+    primary = Color(0xFFFFD166), onPrimary = Color(0xFF2A1B00),
+    primaryContainer = Color(0xFF5A3D00), onPrimaryContainer = Color(0xFFFFE9A8),
+    secondary = Color(0xFFFF8FA3), secondaryContainer = Color(0xFF5A1A2E), onSecondaryContainer = Color(0xFFFFD9E0),
+    tertiary = Color(0xFF7CFFCB), tertiaryContainer = Color(0xFF0E4A38), onTertiaryContainer = Color(0xFFB8FFE4),
+    background = Color(0xFF070A18), onBackground = Color(0xFFF2F4FF),
+    surface = Color(0xFF070A18), onSurface = Color(0xFFF2F4FF),
+    surfaceVariant = Color(0xFF2B3354), onSurfaceVariant = Color(0xFFBFC6E4),
+    surfaceContainerLowest = Color(0xFF04060F), surfaceContainerLow = Color(0xFF0D1224),
+    surfaceContainer = Color(0xFF131A32), surfaceContainerHigh = Color(0xFF1B2444),
+    surfaceContainerHighest = Color(0xFF253057),
+    outline = Color(0xFF5A6690), outlineVariant = Color(0xFF2A3458),
+    error = Color(0xFFFF8A8A), onError = Color(0xFF3B0000),
+    errorContainer = Color(0xFF5A1020), onErrorContainer = Color(0xFFFFDAD6),
+)
+// Neon: electric cyan and hot pink over deep violet.
+private val Neon = darkColorScheme(
+    primary = Color(0xFF00F0FF), onPrimary = Color(0xFF002B33),
+    primaryContainer = Color(0xFF003840), onPrimaryContainer = Color(0xFFB8FAFF),
+    secondary = Color(0xFFFF6BDA), secondaryContainer = Color(0xFF4A0B45), onSecondaryContainer = Color(0xFFFFD6F7),
+    tertiary = Color(0xFFB26BFF), tertiaryContainer = Color(0xFF321A5C), onTertiaryContainer = Color(0xFFEAD9FF),
+    background = Color(0xFF08020F), onBackground = Color(0xFFF4E9FF),
+    surface = Color(0xFF08020F), onSurface = Color(0xFFF4E9FF),
+    surfaceVariant = Color(0xFF2A1840), onSurfaceVariant = Color(0xFFC9B8E0),
+    surfaceContainerLowest = Color(0xFF0F0619), surfaceContainerLow = Color(0xFF150A22),
+    surfaceContainer = Color(0xFF1D0F30), surfaceContainerHigh = Color(0xFF281542),
+    surfaceContainerHighest = Color(0xFF361D58),
+    outline = Color(0xFF4A2E70), outlineVariant = Color(0xFF2B1843),
+    error = Color(0xFFFF8A8A), onError = Color(0xFF3B0000),
+    errorContainer = Color(0xFF4A0B1E), onErrorContainer = Color(0xFFFFDAD6),
+)
 
 @Composable
 fun Ras4Theme(prefs: Prefs, content: @Composable () -> Unit) {
     val systemDark = isSystemInDarkTheme()
     val dark = when (prefs.theme) {
         "light" -> false
-        "dark", "amoled" -> true
+        "dark", "amoled", "newyear", "neon" -> true
         else -> systemDark
     }
     val context = LocalContext.current
-    val colours = when {
+    val base = when {
         prefs.theme == "amoled" -> Amoled
+        prefs.theme == "newyear" -> NewYear
+        prefs.theme == "neon" -> Neon
         prefs.dynamic && Build.VERSION.SDK_INT >= 31 ->
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         dark -> Dark
         else -> Light
     }
-    MaterialTheme(colorScheme = colours, content = content)
+    val backdrop = activeBackdrop(prefs)
+    val colours = if (backdrop == null) base else base.copy(
+        surface = base.surface.copy(alpha = 0.74f),
+        surfaceContainerLowest = base.surfaceContainerLowest.copy(alpha = 0.64f),
+        surfaceContainerLow = base.surfaceContainerLow.copy(alpha = 0.72f),
+        surfaceContainer = base.surfaceContainer.copy(alpha = 0.78f),
+        surfaceContainerHigh = base.surfaceContainerHigh.copy(alpha = 0.84f),
+        surfaceContainerHighest = base.surfaceContainerHighest.copy(alpha = 0.90f),
+    )
+    MaterialTheme(colorScheme = colours, typography = Ras4Typography, content = content)
 }
