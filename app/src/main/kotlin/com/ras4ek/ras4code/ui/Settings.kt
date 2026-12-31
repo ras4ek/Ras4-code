@@ -200,7 +200,7 @@ fun SettingsScreen(brain: Brain, back: () -> Unit) {
                     Logo(44)
                     Column(Modifier.padding(start = 14.dp)) {
                         Text("Ras4.Code ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(tr("Форк MargyCode (MIT) · Narezany · ras4ek", "A fork of MargyCode (MIT) · Narezany · ras4ek"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("Автор: Ras4 (ras4ek)", "By Ras4 (ras4ek)"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 Text(tr("Внутри работает настоящий opencode 2.2.5 (MIT), собранный под Android на официальном Bun. Ключи и чаты хранятся только на телефоне.",
