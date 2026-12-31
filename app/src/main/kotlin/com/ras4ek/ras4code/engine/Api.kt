@@ -8,70 +8,78 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 class ApiError(val code: Int, message: String) : Exception(message)
 
-/** opencode's HTTP API, as its own desktop app uses it. */
+/** Client for the local opencode HTTP API. */
 class Api(private val engine: Engine) {
-    private fun open(path: String): HttpURLConnection {
-        val c = URL("http://127.0.0.1:${engine.port}$path").openConnection() as HttpURLConnection
-        c.connectTimeout = 5_000
-        c.readTimeout = 120_000
-        c.setRequestProperty("Authorization", engine.auth())
-        return c
-    }
+    private fun connection(path: String, readTimeoutMs: Int = 120_000): HttpURLConnection =
+        (URL("http://127.0.0.1:${engine.port}$path").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5_000
+            readTimeout = readTimeoutMs
+            setRequestProperty("Authorization", engine.auth())
+        }
 
     suspend fun call(method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
-        val c = open(path)
+        val conn = connection(path)
         try {
-            // Android's HttpURLConnection is OkHttp underneath and takes PATCH, unlike the JDK's.
-            c.requestMethod = method
+            // Android's implementation (OkHttp underneath) supports PATCH, unlike the desktop JDK.
+            conn.requestMethod = method
             if (body != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            val code = c.responseCode
-            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                val o = runCatching { JSONObject(text) }.getOrNull()
-                throw ApiError(code, o?.str("message") ?: o?.optJSONObject("error")?.str("message") ?: text.take(400).ifEmpty { "HTTP $code" })
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                val message = parsed?.str("message")
+                    ?: parsed?.optJSONObject("error")?.str("message")
+                    ?: raw.take(400).ifBlank { "HTTP $code" }
+                throw ApiError(code, message)
             }
-            if (text.isBlank()) JSONObject() else runCatching { JSONObject(text) }.getOrElse { JSONObject().put("text", text) }
+            if (raw.isBlank()) JSONObject()
+            else runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("text", raw) }
         } finally {
-            c.disconnect()
+            conn.disconnect()
         }
     }
 
-    suspend fun get(path: String) = call("GET", path)
-    suspend fun post(path: String, body: JSONObject = JSONObject()) = call("POST", path, body)
-    suspend fun delete(path: String) = call("DELETE", path)
+    suspend fun get(path: String): JSONObject = call("GET", path)
 
-    /** Every event opencode sends, until the coroutine is cancelled or the stream breaks. */
+    suspend fun post(path: String, body: JSONObject = JSONObject()): JSONObject = call("POST", path, body)
+
+    suspend fun delete(path: String): JSONObject = call("DELETE", path)
+
+    /** Streams opencode events as server-sent events until cancelled or disconnected. */
     suspend fun events(on: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
-        val c = open("/api/event")
-        c.readTimeout = 0
-        c.setRequestProperty("Accept", "text/event-stream")
-        val hook = coroutineContext.job.invokeOnCompletion { runCatching { c.disconnect() } }
+        val conn = connection("/api/event", 0)
+        conn.setRequestProperty("Accept", "text/event-stream")
+        val disconnectOnCancel = coroutineContext.job.invokeOnCompletion { runCatching { conn.disconnect() } }
         try {
-            if (c.responseCode != 200) throw ApiError(c.responseCode, "events: HTTP ${c.responseCode}")
-            val data = StringBuilder()
-            c.inputStream.bufferedReader().use { r ->
+            if (conn.responseCode != 200) throw ApiError(conn.responseCode, "events: HTTP ${conn.responseCode}")
+            val pending = StringBuilder()
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 while (true) {
-                    val line = r.readLine() ?: break
+                    val line = reader.readLine() ?: break
                     when {
                         line.isEmpty() -> {
-                            if (data.isNotEmpty()) runCatching { JSONObject(data.toString()) }.getOrNull()?.let(on)
-                            data.clear()
+                            if (pending.isNotEmpty()) {
+                                runCatching { JSONObject(pending.toString()) }.getOrNull()?.let(on)
+                                pending.setLength(0)
+                            }
                         }
-                        line.startsWith("data:") -> data.append(line.substring(5).trimStart())
+                        line.startsWith("data:") -> pending.append(line.substring(5).trimStart())
                     }
                 }
             }
         } finally {
-            hook.dispose()
-            c.disconnect()
+            disconnectOnCancel.dispose()
+            conn.disconnect()
         }
     }
 

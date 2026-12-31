@@ -5,39 +5,48 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** The app's own choices. Keys, chats and providers live in opencode. */
+/**
+ * Everything Ras4.Code remembers on its own. Chats, keys and providers stay inside opencode;
+ * this file only holds the app's look and personal choices.
+ */
 data class Prefs(
     val model: String? = null,
     val favourites: List<String> = emptyList(),
     val recent: List<String> = emptyList(),
-    /** Chosen variant (thinking level) per model ref; missing means the model's default. */
+    /** Thinking level picked per model ref; empty means the model's own default. */
     val variants: Map<String, String> = emptyMap(),
     val theme: String = "amoled",
-    /** Live background: auto (follows the theme), none, aurora, neon, newyear or stars. */
+    /** Built-in live background: auto, none, aurora, neon, newyear, stars or ocean. */
     val background: String = "auto",
-    /** Last opened chat, restored on the next launch so a running answer is picked up where it was left. */
+    /** Optional picture from the gallery used as the chat background (copied into app files). */
+    val wallpaper: String = "",
+    /** What moves over a custom wallpaper: auto, none, snow, stars, bokeh or rain. */
+    val wallpaperEffect: String = "auto",
+    /** Last opened chat, restored on launch so an answer still running is picked up. */
     val lastSession: String = "",
-    /** Control of the phone is switched on in settings; tools appear only while it is. */
+    /** Control of the phone is on; phone_* tools only exist while it is. */
     val phoneControl: Boolean = false,
     val dynamic: Boolean = false,
     /** Where new chats work; empty means the app's own workspace. */
     val folder: String = "",
     /** Run the agent's commands in Alpine once it is installed. */
     val linux: Boolean = true,
-    /** Keep chats on the Margy server too, for the same account on other phones. */
+    /** Mirror chats to the Margy account. */
     val sync: Boolean = false,
-    /** Context for models on the phone: more remembers more but needs more memory. */
+    /** Context window for on-device models: bigger remembers more but eats RAM. */
     val localContext: Int = 16384,
-    /** Models on the phone get opencode's tools too; off, they just talk, with a prompt ten times shorter. */
+    /** On-device models get opencode's tools too; off, they only chat with a much shorter prompt. */
     val localTools: Boolean = false,
 ) {
-    fun json() = jsonOf(
+    fun json(): JSONObject = jsonOf(
         "model" to model,
         "favourites" to JSONArray(favourites),
         "recent" to JSONArray(recent),
-        "variants" to JSONObject(variants),
+        "variants" to JSONObject().apply { for ((key, value) in variants) put(key, value) },
         "theme" to theme,
         "background" to background,
+        "wallpaper" to wallpaper,
+        "wallpaperEffect" to wallpaperEffect,
         "lastSession" to lastSession,
         "phoneControl" to phoneControl,
         "dynamic" to dynamic,
@@ -49,32 +58,53 @@ data class Prefs(
     )
 
     companion object {
-        private fun file(context: Context) = File(context.filesDir, "prefs.json")
+        private const val FILE_NAME = "prefs.json"
+
+        private fun file(context: Context) = File(context.filesDir, FILE_NAME)
 
         fun load(context: Context): Prefs {
-            val o = runCatching { JSONObject(file(context).readText()) }.getOrNull() ?: return Prefs()
+            val disk = file(context)
+            val obj = if (disk.isFile) runCatching { JSONObject(disk.readText()) }.getOrNull() else null
+            if (obj == null) return Prefs()
+            val loadedVariants = obj.optJSONObject("variants")?.let { map ->
+                val result = LinkedHashMap<String, String>()
+                val keys = map.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    result[key] = map.optString(key)
+                }
+                result
+            }.orEmpty()
             return Prefs(
-                model = o.str("model"),
-                favourites = o.optJSONArray("favourites").strings(),
-                recent = o.optJSONArray("recent").strings(),
-                variants = o.optJSONObject("variants")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } } ?: emptyMap(),
-                theme = o.str("theme") ?: "amoled",
-                background = o.str("background") ?: "auto",
-                lastSession = o.str("lastSession") ?: "",
-                phoneControl = o.optBoolean("phoneControl"),
-                dynamic = o.optBoolean("dynamic"),
-                folder = o.str("folder") ?: "",
-                linux = o.optBoolean("linux", true),
-                sync = o.optBoolean("sync"),
-                localContext = o.optInt("localContext", 16384),
-                localTools = o.optBoolean("localTools"),
+                model = obj.str("model"),
+                favourites = obj.optJSONArray("favourites").strings(),
+                recent = obj.optJSONArray("recent").strings(),
+                variants = loadedVariants,
+                theme = obj.str("theme") ?: "amoled",
+                background = obj.str("background") ?: "auto",
+                wallpaper = obj.str("wallpaper") ?: "",
+                wallpaperEffect = obj.str("wallpaperEffect") ?: "auto",
+                lastSession = obj.str("lastSession") ?: "",
+                phoneControl = obj.optBoolean("phoneControl", false),
+                dynamic = obj.optBoolean("dynamic", false),
+                folder = obj.str("folder") ?: "",
+                linux = obj.optBoolean("linux", true),
+                sync = obj.optBoolean("sync", false),
+                localContext = obj.optInt("localContext", 16384),
+                localTools = obj.optBoolean("localTools", false),
             )
         }
 
         fun save(context: Context, prefs: Prefs) {
-            val tmp = File(context.filesDir, "prefs.json.tmp")
-            tmp.writeText(prefs.json().toString(1))
-            tmp.renameTo(file(context))
+            val target = file(context)
+            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+            runCatching {
+                tmp.writeText(prefs.json().toString(1))
+                if (!tmp.renameTo(target)) {
+                    target.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            }
         }
     }
 }
