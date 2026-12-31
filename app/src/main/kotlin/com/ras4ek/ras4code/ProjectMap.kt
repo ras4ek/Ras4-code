@@ -309,65 +309,47 @@ class ProjectMap(private val context: Context) {
             val key = "$kind:$name"
             if (seen.add(key) && out.size < MAX_SYMBOLS) out.add(Symbol(name, kind, line))
         }
+        val ktLike = lang == "kt" || lang == "java" || lang == "cs"
+        val jsLike = lang in setOf("js", "ts", "jsx", "tsx", "vue", "svelte")
+        val cLike = lang in setOf("c", "h", "cpp", "cc", "cxx", "hpp")
+        val classRx = when {
+            ktLike -> Regex("""^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|open|final|abstract|sealed|data|inner|enum|annotation|value|inline|suspend|override|operator|infix|tailrec|external|const|lateinit|companion|expect|actual|static|synchronized|native|transient|volatile|default)\s+)*(class|interface|object|enum class|enum|record|typealias)\s+([A-Za-z_]\w*)""")
+            jsLike -> Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(class|interface|type|enum|namespace)\s+([A-Za-z_$]\w*)""")
+            lang == "py" -> Regex("""^\s*(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)""")
+            lang == "go" -> Regex("""^\s*(func|type)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)""")
+            lang == "rs" -> Regex("""^\s*(?:pub(?:\([^)]*\))?\s+)?(fn|struct|enum|trait|impl|type|const|static)\s+([A-Za-z_]\w*)""")
+            cLike -> Regex("""^\s*(class|struct|enum|namespace|typedef)\s+([A-Za-z_]\w*)""")
+            lang == "swift" -> Regex("""^\s*(?:(?:public|private|internal|fileprivate|open|final|static|class|override|mutating|@\w+)\s+)*(class|struct|enum|protocol|extension|func|typealias)\s+(?:\w+\.)?([A-Za-z_]\w*)""")
+            lang == "php" -> Regex("""^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*(class|interface|trait|function)\s+([A-Za-z_]\w*)""")
+            lang == "rb" -> Regex("""^\s*(class|module|def)\s+([A-Za-z_]\w*)""")
+            else -> null
+        }
+        val ktFunRx = if (lang == "kt") Regex("""\bfun\s+(?:<[^>]+>\s+)?(?:[\w.<>?, ]+\.)?([A-Za-z_]\w*)\s*\(""") else null
+        val ktValRx = if (lang == "kt") Regex("""^\s*(?:(?:private|public|internal|protected|const|lateinit|override)\s+)*(?:val|var)\s+([A-Za-z_]\w*)""") else null
+        val jsFnRx = if (jsLike) Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$]\w*)""") else null
+        val jsArrowRx = if (jsLike) Regex("""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$]\w*)\s*=>""") else null
+        val cFunRx = if (cLike) Regex("""^[A-Za-z_][\w:<>,*&\s]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{?\s*$""") else null
+        val shFnRx = if (lang == "sh" || lang == "bash") Regex("""^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\s*\)""") else null
         val limit = minOf(lines.size, 12000)
         for (i in 0 until limit) {
             val line = lines[i]
-            when (lang) {
-                "kt", "java", "cs" -> {
-                    val cls = Regex("""^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|open|final|abstract|sealed|data|inner|enum|annotation|value|inline|suspend|override|operator|infix|tailrec|external|const|lateinit|companion|expect|actual|static|synchronized|native|transient|volatile|default)\s+)*(class|interface|object|enum class|enum|record|typealias)\s+([A-Za-z_]\w*)""")
-                        .find(line)
-                    if (cls != null) add(cls.groupValues[1], cls.groupValues[2], i + 1)
-                    if (lang == "kt") {
-                        val funMatch = Regex("""\bfun\s+(?:<[^>]+>\s+)?(?:[\w.<>?, ]+\.)?([A-Za-z_]\w*)\s*\(""").find(line)
-                        if (funMatch != null) add("fun", funMatch.groupValues[1], i + 1)
-                        val valMatch = Regex("""^\s*(?:(?:private|public|internal|protected|const|lateinit|override)\s+)*(?:val|var)\s+([A-Za-z_]\w*)""").find(line)
-                        if (valMatch != null) add("val", valMatch.groupValues[1], i + 1)
-                    }
+            val cls = classRx?.find(line)
+            if (cls != null) {
+                add(cls.groupValues[1], cls.groupValues[2], i + 1)
+            } else if (ktLike) {
+                if (lang == "kt") {
+                    if (line.contains("fun ")) ktFunRx?.find(line)?.let { add("fun", it.groupValues[1], i + 1) }
+                    ktValRx?.find(line)?.let { add("val", it.groupValues[1], i + 1) }
                 }
-                "js", "ts", "jsx", "tsx", "vue", "svelte" -> {
-                    val cls = Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(class|interface|type|enum|namespace)\s+([A-Za-z_$]\w*)""").find(line)
-                    if (cls != null) add(cls.groupValues[1], cls.groupValues[2], i + 1)
-                    val fn = Regex("""^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$]\w*)""").find(line)
-                    if (fn != null) add("function", fn.groupValues[1], i + 1)
-                    val arrow = Regex("""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$]\w*)\s*=>""").find(line)
-                    if (arrow != null) add("function", arrow.groupValues[1], i + 1)
+            } else if (jsLike) {
+                jsFnRx?.find(line)?.let { add("function", it.groupValues[1], i + 1) }
+                jsArrowRx?.find(line)?.let { add("function", it.groupValues[1], i + 1) }
+            } else if (cLike) {
+                if (line.endsWith("{") || line.endsWith(")")) {
+                    cFunRx?.find(line)?.let { add("fun", it.groupValues[1], i + 1) }
                 }
-                "py" -> {
-                    val m = Regex("""^\s*(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                }
-                "go" -> {
-                    val m = Regex("""^\s*(func)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add("func", m.groupValues[2], i + 1)
-                    val t = Regex("""^\s*(type)\s+([A-Za-z_]\w*)""").find(line)
-                    if (t != null) add("type", t.groupValues[2], i + 1)
-                }
-                "rs" -> {
-                    val m = Regex("""^\s*(?:pub(?:\([^)]*\))?\s+)?(fn|struct|enum|trait|impl|type|const|static)\s+([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                }
-                "c", "h", "cpp", "cc", "cxx", "hpp" -> {
-                    val m = Regex("""^\s*(class|struct|enum|namespace|typedef)\s+([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                    val fn = Regex("""^[A-Za-z_][\w:<>,*&\s]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{?\s*$""").find(line)
-                    if (fn != null) add("fun", fn.groupValues[1], i + 1)
-                }
-                "swift" -> {
-                    val m = Regex("""^\s*(?:(?:public|private|internal|fileprivate|open|final|static|class|override|mutating|@\w+)\s+)*(class|struct|enum|protocol|extension|func|typealias)\s+(?:\w+\.)?([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                }
-                "php" -> {
-                    val m = Regex("""^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*(class|interface|trait|function)\s+([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                }
-                "rb" -> {
-                    val m = Regex("""^\s*(class|module|def)\s+([A-Za-z_]\w*)""").find(line)
-                    if (m != null) add(m.groupValues[1], m.groupValues[2], i + 1)
-                }
-                "sh", "bash" -> {
-                    val m = Regex("""^\s*(?:function\s+)?([A-Za-z_]\w*)\s*\(\s*\)""").find(line)
-                    if (m != null) add("func", m.groupValues[1], i + 1)
-                }
+            } else if (shFnRx != null) {
+                shFnRx.find(line)?.let { add("func", it.groupValues[1], i + 1) }
             }
         }
         return out
@@ -375,6 +357,7 @@ class ProjectMap(private val context: Context) {
 
     private fun importsFor(lines: List<String>): List<String> {
         val out = ArrayList<String>()
+        val quotedRx = Regex("""["']([^"']+)["']""")
         val limit = minOf(lines.size, 12000)
         for (i in 0 until limit) {
             val raw = lines[i].trim()
@@ -388,7 +371,7 @@ class ProjectMap(private val context: Context) {
                 else -> continue
             }
             var value = ""
-            val quoted = Regex("""["']([^"']+)["']""").find(line)?.groupValues?.get(1).orEmpty()
+            val quoted = quotedRx.find(line)?.groupValues?.get(1).orEmpty()
             if (quoted.isNotEmpty()) {
                 value = quoted
             } else if (line.startsWith("from ")) {

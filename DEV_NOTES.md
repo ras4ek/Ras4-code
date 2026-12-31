@@ -7,7 +7,7 @@
 
 - **Ras4.Code** — Android-клиент для opencode от Ras4 (ras4ek). Package `com.ras4ek.ras4code`.
 - Репозиторий: `https://github.com/ras4ek/Ras4-code`, ветка `main`.
-- Текущая версия: `1.0.6-ras4` (versionCode 17).
+- Текущая версия: `1.0.7-ras4` (versionCode 18).
 - minSdk 28, compile/target SDK 35, Kotlin 2.1.21 + Compose, Gradle 8.11.1, только arm64-v8a.
 - Права и авторство: только Ras4 (ras4ek), сторонние компоненты сохраняют свои лицензии.
 - Общение с пользователем: по-русски, кратко, код и технические простыни в чат не писать.
@@ -24,12 +24,19 @@
 - Экспорт логов: кнопка «Экспортировать логи» в настройках → `Brain.exportLogs()` → `Downloads/Ras4.Code/Ras4.Code-logs-<дата>.zip` (info.txt, tails of opencode.log, llama.log, claude-usage.log, логи opencode под home; без ключей, prefs и памяти).
 - Поделиться сообщениями/приложением; лёгкая проверка компиляции в CI; постоянная папка проекта + локальный git.
 - Автообновление: кнопка «Проверить обновления» в настройках (`Brain.checkUpdate`, `downloadUpdate`, `installUpdate`) смотрит GitHub Releases, скачивает APK и открывает установщик; `build.yml` при пуше тега `v*` публикует GitHub Release с APK.
+- **Стройка до зелёного** (v1.0.7): `BuildTools.kt` — `chat_build_check` (один запуск проверки с кодом выхода и выводом) и `chat_build_green` (запускает проверку в Alpine/shell, при ошибке передаёт вывод отдельному агенту-исполнителю в новой сессии, повторяет до кода 0 или лимита раундов, в конце отчёт; временная сессия удаляется). Автоопределение команды: npm test/build/lint, gradlew test, pytest, go test, cargo test, make test, mix test, flutter test, composer test, rspec, gradle test. `Linux.runIn` теперь возвращает `ShellResult(code, output)` и умеет таймаут.
+- **Живая карта проекта** (v1.0.7): `ProjectMap.kt` — индекс до 2500 файлов (символы и импорты для Kotlin/Java/JS/TS/Python/Go/Rust/C/C++/Swift/PHP/Ruby/Shell, пропуск node_modules/build/.git и т.п.), хранится в `files/project_maps/<hash>/index.json` и `architecture.md`; заметка по архитектуре подмешивается в системный промпт. Инструменты `MapTools.kt`: `chat_map_update`, `chat_map_find`, `chat_map_file`, `chat_map_architecture`. Карта обновляется перед отправкой сообщения и после завершения ответа (debounce), а также после `build_green` и команды агентов. `writePrompt` добавляет раздел «Живая карта проекта».
+- **Команда агентов** (v1.0.7): `TeamTools.kt` — `chat_team_run` (цель → планировщик делит на 2–4 задачи или готовые tasks; 2–3 воркера в отдельных opencode-сессиях на одной папке проекта, по умолчанию 2; общая доска `files/team_board.json`, заметки, отчёты, опциональный ревьюер; временные сессии после завершения удаляются, доска остаётся) и `chat_team_board` (статус/заметки). Работа идёт в общих файлах проекта с распределением задач, без git worktree — на телефоне надёжнее и не требует git. `BuiltinMcp` подключает `TeamTools`, `BuildTools`, `MapTools` в группу `chat`.
 - OCR пока не сделан (см. бэклог).
 
 ## Архитектура (кратко)
 
 - `app/src/main/kotlin/com/ras4ek/ras4code/`
-  - `Brain.kt` — центральный ViewModel: чаты, стриминг, настройки, промпт, память, MCP, экспорт логов, поиск по чатам, вопросы `chat_ask`.
+  - `Brain.kt` — центральный ViewModel: чаты, стриминг, настройки, промпт, память, MCP, экспорт логов, поиск по чатам, вопросы `chat_ask`, запуск проверок (`runInProject`/`runCheck`), автоподбор команды проверки, обновление карты проекта.
+  - `ProjectMap.kt` — живая карта проекта и архитектурная заметка.
+  - `MapTools.kt` — MCP-инструменты `chat_map_*`.
+  - `BuildTools.kt` — MCP-инструменты `chat_build_check`, `chat_build_green`.
+  - `TeamTools.kt` — MCP-инструменты `chat_team_run`, `chat_team_board` и доска команды.
   - `data/Prefs.kt` — локальные настройки (`files/prefs.json`); `data/Oc.kt` — модели Session/Message/Part/Ask.
   - `engine/` — opencode/Bun (`Engine.kt`), Linux Alpine/proot (`Linux.kt`), локальные модели (`Local.kt`), Claude Code (`ClaudeCode.kt`).
   - `mcp/BuiltinMcp.kt` — loopback MCP-сервер (legacy Streamable HTTP), группы `/phone` и `/chat`; хелперы схем `stringProp`, `stringListProp`, `intProp`, `boolProp` и т.д.
@@ -101,6 +108,7 @@ export BUN_BE_BUN=1
 
 - **OCR экрана** — распознавание текста со скриншота (ML Kit без кириллицы в bundled-модели; нужен другой движок/модель и рост APK; пока пользуемся `phone_ui` для текста интерфейса).
 - **Настоящее автосжатие контекста** — сейчас модель просят сохранять важное в память и предлагать новый чат; отдельного вызова компактификации opencode пока нет (надо проверить API opencode на наличие summarize/compact).
+- **Выбранные и сделанные в v1.0.7:** «Стройка до зелёного», «Живая карта проекта», согласованная команда параллельных агентов на одном проекте. Отклонённые идеи (совет моделей, турнир, живой сервер, пульт с ПК, новые списки инструментов) не делать без новой просьбы.
 
 ## Релизы
 
