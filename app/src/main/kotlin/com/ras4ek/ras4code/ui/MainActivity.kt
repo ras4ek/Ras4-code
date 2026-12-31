@@ -30,6 +30,7 @@ import androidx.lifecycle.lifecycleScope
 import com.ras4ek.ras4code.Brain
 import kotlinx.coroutines.launch
 
+/** The single screen of Ras4.Code: one activity, Compose screens, live wallpapers behind them. */
 class MainActivity : ComponentActivity() {
     private val brain: Brain by viewModels()
 
@@ -39,21 +40,21 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) take(intent)
+        if (savedInstanceState == null) handleShare(intent)
         setContent {
             Ras4Theme(brain.prefs) {
-                val custom = customWallpaper(brain.prefs)
-                val backdrop = activeBackdrop(brain.prefs)
+                val customWall = customWallpaper(brain.prefs)
+                val liveBackdrop = activeBackdrop(brain.prefs)
                 val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Box(Modifier.fillMaxSize()) {
                     when {
-                        custom != null -> WallpaperBackdrop(custom, brain.prefs.wallpaperEffect, dark)
-                        backdrop != null -> Backdrop(backdrop, dark)
+                        customWall != null -> WallpaperBackdrop(customWall, brain.prefs.wallpaperEffect, dark)
+                        liveBackdrop != null -> Backdrop(liveBackdrop, dark)
                     }
                     Surface(
                         Modifier.fillMaxSize(),
-                        color = if (backdrop != null) Color.Transparent else MaterialTheme.colorScheme.surface,
-                    ) { Root(brain) }
+                        color = if (liveBackdrop != null) Color.Transparent else MaterialTheme.colorScheme.surface,
+                    ) { AppRoot(brain) }
                 }
             }
         }
@@ -67,30 +68,43 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        take(intent)
+        handleShare(intent)
     }
 
-    /** Something shared from another app: a new chat with it in the composer. */
-    private fun take(intent: Intent?) {
+    /** Text or files shared from another app land in a fresh chat's composer. */
+    private fun handleShare(intent: Intent?) {
         val action = intent?.action
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val uris = mutableListOf<Uri>()
         if (action == Intent.ACTION_SEND_MULTIPLE) {
-            val list = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else @Suppress("DEPRECATION") intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            val list = if (Build.VERSION.SDK_INT >= 33) {
+                intent?.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent?.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+            }
             list?.let { uris.addAll(it) }
         } else {
-            val uri = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                else @Suppress("DEPRECATION") intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            val uri = if (Build.VERSION.SDK_INT >= 33) {
+                intent?.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
             uri?.let { uris.add(it) }
         }
+        if (text.isEmpty() && uris.isEmpty()) return
         lifecycleScope.launch {
             val files = mutableListOf<String>()
-            for (u in uris) {
-                val mime = runCatching { contentResolver.getType(u) }.getOrNull().orEmpty()
-                val path = if (mime.startsWith("image/")) (brain.importPicture(u) ?: brain.importFile(u)) else brain.importFile(u)
-                if (path != null) files += path
+            for (uri in uris) {
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
+                val saved = if (mime.startsWith("image/")) {
+                    brain.importPicture(uri) ?: brain.importFile(uri)
+                } else {
+                    brain.importFile(uri)
+                }
+                if (saved != null) files += saved
             }
             brain.openSession(null)
             brain.screens.clear()
@@ -100,14 +114,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(brain: Brain) {
+private fun AppRoot(brain: Brain) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val top = brain.screens.lastOrNull()
     BackHandler(top != null) { brain.screens.removeAt(brain.screens.lastIndex) }
     BackHandler(top == null && drawer.isOpen) { scope.launch { drawer.close() } }
+
     AnimatedContent(top, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "screen") { screen ->
-        val back = { if (brain.screens.isNotEmpty()) brain.screens.removeAt(brain.screens.lastIndex) }
+        val back: () -> Unit = { if (brain.screens.isNotEmpty()) brain.screens.removeAt(brain.screens.lastIndex) }
         when {
             screen == null -> ModalNavigationDrawer(
                 drawerState = drawer,

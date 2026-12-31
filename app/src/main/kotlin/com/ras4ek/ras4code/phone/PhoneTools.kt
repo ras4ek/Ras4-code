@@ -11,39 +11,45 @@ import com.ras4ek.ras4code.mcp.toolSchema
 import com.ras4ek.ras4code.tr
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 
-/** The phone_* MCP tools. Every one asks PhoneControl first; the first call raises the question. */
+/**
+ * The phone_* MCP tools. Every call goes through PhoneControl, so the first one asks the
+ * person for 30 minutes of control and later calls just refresh that window as they act.
+ */
 class PhoneTools {
-    private val unavailable = tr(
+    private val accessibleHint = tr(
         "Сначала включите Ras4.Code в настройках специальных возможностей, потом вернитесь. Если система не даёт: о приложении, три точки, \"Разрешить ограниченные настройки\".",
         "First turn on Ras4.Code in the accessibility settings, then come back. If the system won't allow it: app info, three dots, \"Allow restricted settings\".",
     )
-    private val denied = tr(
+    private val deniedHint = tr(
         "Человек не разрешил управление телефоном (или ещё не ответил). Скажите ему, зачем это нужно, и попросите разрешить; не ищите обход.",
         "The person did not allow control of the phone (or hasn't answered yet). Tell them why you need it and ask them to allow it; don't try to get around this.",
     )
 
     private fun schema(required: List<String> = emptyList(), vararg props: Pair<String, JSONObject>): JSONObject {
-        val all = props.toMutableList()
-        all.add("why" to stringProp(tr("Зачем это нужно — это увидят в вопросе о доступе.", "Why you need it, shown to the person in the permission question.")))
-        return toolSchema(required, *all.toTypedArray())
+        val properties = props.toMutableList()
+        properties += "why" to stringProp(
+            tr("Зачем это нужно — это увидят в вопросе о доступе.", "Why you need it, shown to the person in the permission question."),
+        )
+        return toolSchema(required, *properties.toTypedArray())
     }
 
-    private fun act(args: JSONObject, block: (PhoneService) -> McpResult): McpResult {
-        val svc = PhoneService.instance ?: return McpResult.text(unavailable, true)
-        val why = args.optString("why").ifBlank {
+    private fun act(args: JSONObject, work: (PhoneService) -> McpResult): McpResult {
+        val service = PhoneService.instance ?: return McpResult.text(accessibleHint, true)
+        val reason = args.optString("why").ifBlank {
             tr("Агент хочет выполнить действие на телефоне.", "The agent wants to do something on the phone.")
         }
-        if (!PhoneControl.authorize(why)) return McpResult.text(denied, true)
+        if (!PhoneControl.authorize(reason)) return McpResult.text(deniedHint, true)
         return try {
-            block(svc)
+            work(service)
         } catch (e: Throwable) {
             McpResult.text(e.message ?: e.toString(), true)
         }
     }
 
-    private fun result(text: String, okPrefix: String): McpResult =
-        McpResult.text(text, !text.startsWith(okPrefix))
+    private fun expects(text: String, prefix: String): McpResult =
+        McpResult.text(text, !text.startsWith(prefix))
 
     fun definitions(): List<McpTool> = listOf(
         McpTool(
@@ -53,9 +59,8 @@ class PhoneTools {
                 "The screen's UI tree: class, text, description, bounds and what can be tapped. Use it to read the screen and get exact positions to tap. Needs phone control.",
             ),
             schema(),
-        ) { args ->
-            act(args) { svc -> McpResult.text(svc.uiTree()) }
-        },
+        ) { args -> act(args) { service -> McpResult.text(service.uiTree()) } },
+
         McpTool(
             "screenshot",
             tr(
@@ -64,33 +69,36 @@ class PhoneTools {
             ),
             schema(),
         ) { args ->
-            act(args) { svc ->
-                val bmp = svc.screenshot() ?: return@act McpResult.text(
+            act(args) { service ->
+                val shot = service.screenshot() ?: return@act McpResult.text(
                     tr("Не удалось сделать снимок экрана.", "Couldn't take a screenshot."), true,
                 )
-                val sw = bmp.width
-                val sh = bmp.height
-                val max = 1280f
-                val k = minOf(1f, max / maxOf(sw, sh))
-                val outBitmap = if (k < 0.999f) Bitmap.createScaledBitmap(bmp, (sw * k).toInt(), (sh * k).toInt(), true) else bmp
+                val fullWidth = shot.width
+                val fullHeight = shot.height
+                val scale = minOf(1f, 1280f / maxOf(fullWidth, fullHeight))
+                val preview = if (scale < 0.999f) {
+                    Bitmap.createScaledBitmap(shot, (fullWidth * scale).toInt(), (fullHeight * scale).toInt(), true)
+                } else shot
                 val bytes = ByteArrayOutputStream()
-                outBitmap.compress(Bitmap.CompressFormat.JPEG, 75, bytes)
-                if (outBitmap !== bmp) outBitmap.recycle()
-                val b64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
-                val ow = (sw * k).toInt()
-                val oh = (sh * k).toInt()
-                val note = if (k < 0.999f) {
+                preview.compress(Bitmap.CompressFormat.JPEG, 75, bytes)
+                val smallWidth = preview.width
+                val smallHeight = preview.height
+                if (preview !== shot) preview.recycle()
+                val encoded = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                val note = if (scale < 0.999f) {
+                    val factor = String.format(Locale.US, "%.3f", fullWidth.toFloat() / smallWidth)
                     tr(
-                        "Экран ${sw}x${sh} px. Снимок уменьшен до ${ow}x${oh}; координаты с картинки умножьте на ${String.format(java.util.Locale.US, "%.3f", sw.toFloat() / ow)} для phone_tap.",
-                        "Screen is ${sw}x${sh}px. The picture is scaled to ${ow}x${oh}; multiply picture coordinates by ${String.format(java.util.Locale.US, "%.3f", sw.toFloat() / ow)} for phone_tap.",
+                        "Экран ${fullWidth}x${fullHeight} px. Снимок уменьшен до ${smallWidth}x${smallHeight}; координаты с картинки умножьте на $factor для phone_tap.",
+                        "Screen is ${fullWidth}x${fullHeight}px. The picture is scaled to ${smallWidth}x${smallHeight}; multiply picture coordinates by $factor for phone_tap.",
                     )
                 } else {
-                    tr("Экран ${sw}x${sh} px.", "Screen is ${sw}x${sh}px.")
+                    tr("Экран ${fullWidth}x${fullHeight} px.", "Screen is ${fullWidth}x${fullHeight}px.")
                 }
-                bmp.recycle()
-                McpResult.image(b64, "image/jpeg", note)
+                shot.recycle()
+                McpResult.image(encoded, "image/jpeg", note)
             }
         },
+
         McpTool(
             "tap",
             tr(
@@ -103,11 +111,12 @@ class PhoneTools {
                 "hold" to boolProp("Long press when true."),
             ),
         ) { args ->
-            act(args) { svc ->
-                val ok = svc.tap(args.getInt("x"), args.getInt("y"), args.optBoolean("hold", false))
-                McpResult.text(if (ok) "Tapped." else tr("Нажатие не прошло.", "The tap didn't go through."), !ok)
+            act(args) { service ->
+                val done = service.tap(args.getInt("x"), args.getInt("y"), args.optBoolean("hold", false))
+                McpResult.text(if (done) "Tapped." else tr("Нажатие не прошло.", "The tap didn't go through."), !done)
             }
         },
+
         McpTool(
             "swipe",
             tr(
@@ -122,14 +131,15 @@ class PhoneTools {
                 "ms" to intProp("Duration in milliseconds; default 300."),
             ),
         ) { args ->
-            act(args) { svc ->
-                val ok = svc.swipe(
+            act(args) { service ->
+                val done = service.swipe(
                     args.getInt("x1"), args.getInt("y1"), args.getInt("x2"), args.getInt("y2"),
                     args.optInt("ms", 300),
                 )
-                McpResult.text(if (ok) "Swiped." else tr("Свайп не прошёл.", "The swipe didn't go through."), !ok)
+                McpResult.text(if (done) "Swiped." else tr("Свайп не прошёл.", "The swipe didn't go through."), !done)
             }
         },
+
         McpTool(
             "tap_text",
             tr(
@@ -137,11 +147,8 @@ class PhoneTools {
                 "Tap the first thing on the screen whose text or description contains this. Needs phone control.",
             ),
             schema(listOf("query"), "query" to stringProp("Text or content description to look for.")),
-        ) { args ->
-            act(args) { svc ->
-                result(svc.tapText(args.optString("query")), "Tapped")
-            }
-        },
+        ) { args -> act(args) { service -> expects(service.tapText(args.optString("query")), "Tapped") } },
+
         McpTool(
             "type",
             tr(
@@ -153,11 +160,12 @@ class PhoneTools {
                 "append" to boolProp("Add to the end instead of replacing."),
             ),
         ) { args ->
-            act(args) { svc ->
-                val msg = svc.writeText(args.optString("text"), args.optBoolean("append", false))
-                McpResult.text(msg, msg != "Written.")
+            act(args) { service ->
+                val answer = service.writeText(args.optString("text"), args.optBoolean("append", false))
+                McpResult.text(answer, answer != "Written.")
             }
         },
+
         McpTool(
             "key",
             tr(
@@ -167,11 +175,8 @@ class PhoneTools {
             schema(listOf("key"),
                 "key" to stringProp("System key.", listOf("back", "home", "recents", "notifications", "quick_settings")),
             ),
-        ) { args ->
-            act(args) { svc ->
-                result(svc.key(args.optString("key")), "Pressed")
-            }
-        },
+        ) { args -> act(args) { service -> expects(service.key(args.optString("key")), "Pressed") } },
+
         McpTool(
             "open",
             tr(
@@ -182,13 +187,13 @@ class PhoneTools {
                 "target" to stringProp("Package name (com.example.app) or a URL (https://...)."),
             ),
         ) { args ->
-            act(args) { svc ->
-                val target = args.optString("target").trim()
-                val msg = svc.open(target)
-                val bad = msg.startsWith("There's no") || msg.startsWith("Android didn't")
-                McpResult.text(msg, bad)
+            act(args) { service ->
+                val reply = service.open(args.optString("target").trim())
+                val failed = reply.startsWith("There's no") || reply.startsWith("Android didn't")
+                McpResult.text(reply, failed)
             }
         },
+
         McpTool(
             "apps",
             tr(
@@ -196,9 +201,8 @@ class PhoneTools {
                 "List the apps on the phone that can be opened, with their package names. Needs phone control.",
             ),
             schema(),
-        ) { args ->
-            act(args) { svc -> McpResult.text(svc.apps()) }
-        },
+        ) { args -> act(args) { service -> McpResult.text(service.apps()) } },
+
         McpTool(
             "install_apk",
             tr(
@@ -207,10 +211,10 @@ class PhoneTools {
             ),
             schema(listOf("path"), "path" to stringProp("Path to the .apk file on the phone.")),
         ) { args ->
-            act(args) { svc ->
-                val msg = svc.installApk(args.optString("path"))
-                val bad = msg.startsWith("There's no") || msg.startsWith("Ras4.Code needs") || msg.startsWith("Couldn't")
-                McpResult.text(msg, bad)
+            act(args) { service ->
+                val reply = service.installApk(args.optString("path"))
+                val failed = reply.startsWith("There's no") || reply.startsWith("Ras4.Code needs") || reply.startsWith("Couldn't")
+                McpResult.text(reply, failed)
             }
         },
     )

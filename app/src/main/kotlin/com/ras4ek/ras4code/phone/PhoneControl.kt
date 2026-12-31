@@ -14,160 +14,162 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Permission to use the phone for the agent, shared by the phone_* and margyt_* tools.
- * The person answers a notification the first time; a yes lasts 30 minutes from the last action.
- * The accessibility service keeps a mint sign on screen while that permission is live.
+ * Shared permission gate for the phone_* and margyt_* tools. The first request opens a
+ * confirmation screen; a yes lasts 30 minutes after the most recent action, and the
+ * accessibility service keeps a mint "take control back" sign on screen while it lasts.
  */
 object PhoneControl {
-    private const val CHANNEL = "phone_control"
+    private const val CHANNEL_ID = "phone_control"
     const val NOTIF = 7001
-    private const val GRANT_MS = 30 * 60 * 1000L
-    private const val WAIT_SECONDS = 90L
+    private const val GRANT_WINDOW_MS = 30 * 60 * 1000L
+    private const val ANSWER_TIMEOUT_SEC = 90L
 
-    private class Pending(val id: Long) {
-        val latch = CountDownLatch(1)
-        @Volatile var allowed = false
+    private class Request(val id: Long) {
+        val finished = CountDownLatch(1)
+        @Volatile var granted = false
     }
 
-    @Volatile private var app: Context? = null
-    @Volatile private var grantedUntil = 0L
-    @Volatile private var lastAction = 0L
-    @Volatile private var pending: Pending? = null
-    private val ids = AtomicLong(SystemClock.elapsedRealtime())
+    @Volatile private var context: Context? = null
+    @Volatile private var validUntil = 0L
+    @Volatile private var lastActionAt = 0L
+    @Volatile private var waiting: Request? = null
+    private val counter = AtomicLong(SystemClock.elapsedRealtime())
 
-    fun init(context: Context) {
-        if (app == null) app = context.applicationContext
-        ensureChannel()
+    fun init(ctx: Context) {
+        if (context == null) context = ctx.applicationContext
+        createChannel()
     }
 
     fun serviceUp(): Boolean = PhoneService.instance != null
 
-    fun active(): Boolean = SystemClock.elapsedRealtime() < grantedUntil
+    fun active(): Boolean = SystemClock.elapsedRealtime() < validUntil
 
     fun remainingMinutes(): Int {
-        val left = grantedUntil - SystemClock.elapsedRealtime()
-        return if (left <= 0) 0 else ((left + 59_999L) / 60_000L).toInt()
+        val left = validUntil - SystemClock.elapsedRealtime()
+        return if (left <= 0L) 0 else ((left + 59_999L) / 60_000L).toInt()
     }
 
-    /** Called after an allowed action: the 30 minutes start again from here. */
+    /** Extends the grant after an allowed action, so a long task stays covered while it runs. */
     fun touch() {
         val now = SystemClock.elapsedRealtime()
-        lastAction = now
-        grantedUntil = now + GRANT_MS
+        lastActionAt = now
+        validUntil = now + GRANT_WINDOW_MS
         PhoneService.setIndicator(true)
     }
 
-    /** Take control back from the agent, or forget the grant when the setting is switched off. */
+    /** Ends the agent's control immediately or forgets it when the setting is turned off. */
     fun revoke() {
-        grantedUntil = 0L
-        lastAction = 0L
+        validUntil = 0L
+        lastActionAt = 0L
         PhoneService.setIndicator(false)
-        cancelNotification()
-        val p = pending
-        if (p != null) {
-            pending = null
-            p.allowed = false
-            p.latch.countDown()
+        dropNotification()
+        waiting?.let { old ->
+            waiting = null
+            old.granted = false
+            old.finished.countDown()
         }
     }
 
     /**
-     * Blocks until the person allows or denies, or until the wait runs out. Returns true when
-     * control is already granted or was just granted.
+     * Waits for the person's answer. Returns true right away when control is already active,
+     * or after they allow the request; false when they deny, dismiss it or do not answer in time.
      */
     fun authorize(why: String): Boolean {
         if (active()) {
             touch()
             return true
         }
-        val ctx = app ?: return false
-        val id = ids.incrementAndGet()
-        val p = Pending(id)
-        val previous = pending
-        pending = p
-        if (previous != null) {
-            previous.allowed = false
-            previous.latch.countDown()
+        val ctx = context ?: return false
+        val request = Request(counter.incrementAndGet())
+        waiting?.let { previous ->
+            previous.granted = false
+            previous.finished.countDown()
         }
-        ensureChannel()
+        waiting = request
+        createChannel()
+
         val reason = why.trim().ifEmpty {
             tr("Агент просит доступ к экрану, чтобы выполнить задачу.", "The agent asks to see the screen to do the task.")
         }
-        val detail = tr(
+        val explanation = tr(
             "Агент хочет видеть экран и нажимать за вас 30 минут или пока вы не заберёте управление.",
             "The agent wants to see the screen and tap for you for 30 minutes, or until you take it back.",
         )
-        val intent = Intent(ctx, ConsentActivity::class.java)
+        val prompt = Intent(ctx, ConsentActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("why", reason)
-            .putExtra("request", id)
-        val pi = PendingIntent.getActivity(
-            ctx, NOTIF, intent,
+            .putExtra("request", request.id)
+        val pendingIntent = PendingIntent.getActivity(
+            ctx,
+            NOTIF,
+            prompt,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = Notification.Builder(ctx, CHANNEL)
+        val note = Notification.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(tr("Агент просит доступ к телефону", "The agent asks to use the phone"))
             .setContentText(reason)
-            .setStyle(Notification.BigTextStyle().bigText(reason + "\n\n" + detail))
+            .setStyle(Notification.BigTextStyle().bigText("$reason\n\n$explanation"))
             .setPriority(Notification.PRIORITY_HIGH)
             .setCategory(Notification.CATEGORY_CALL)
-            .setFullScreenIntent(pi, true)
-            .setContentIntent(pi)
+            .setFullScreenIntent(pendingIntent, true)
+            .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .build()
-        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(NOTIF, notification) }
-        // When Ras4.Code is already in front this shows at once; in the background the full-screen
-        // notification above brings it up, or waits as a heads-up for the person to tap.
-        runCatching { ctx.startActivity(intent) }
+        runCatching { notificationManager(ctx)?.notify(NOTIF, note) }
+        // In the foreground this opens immediately; in the background the full-screen intent
+        // brings it up when Android allows it, otherwise the heads-up stays for the person to tap.
+        runCatching { ctx.startActivity(prompt) }
+
         val answered = try {
-            p.latch.await(WAIT_SECONDS, TimeUnit.SECONDS)
+            request.finished.await(ANSWER_TIMEOUT_SEC, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {
             false
         }
-        if (pending === p) pending = null
-        cancelNotification()
-        return answered && p.allowed && active()
+        if (waiting === request) waiting = null
+        dropNotification()
+        return answered && request.granted && active()
     }
 
-    /** Called by ConsentActivity as soon as it is on screen. */
+    /** Called by ConsentActivity when the question is actually visible. */
     fun shown() {
-        cancelNotification()
+        dropNotification()
     }
 
     fun answer(id: Long, allow: Boolean) {
-        val p = pending ?: return
-        if (p.id != id) return
-        p.allowed = allow
+        val request = waiting ?: return
+        if (request.id != id) return
+        request.granted = allow
         if (allow) {
             val now = SystemClock.elapsedRealtime()
-            lastAction = now
-            grantedUntil = now + GRANT_MS
+            lastActionAt = now
+            validUntil = now + GRANT_WINDOW_MS
             PhoneService.setIndicator(true)
         }
-        cancelNotification()
-        p.latch.countDown()
+        dropNotification()
+        request.finished.countDown()
     }
 
-    private fun ensureChannel() {
-        val ctx = app ?: return
-        val nm = ctx.getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL,
-                    tr("Доступ к телефону", "Control of the phone"),
-                    NotificationManager.IMPORTANCE_HIGH,
-                ).apply {
-                    description = tr("Агент спрашивает разрешение видеть экран и нажимать", "The agent asks to see the screen and tap")
-                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                }
-            )
+    private fun notificationManager(ctx: Context): NotificationManager? =
+        ctx.getSystemService(NotificationManager::class.java)
+
+    private fun createChannel() {
+        val ctx = context ?: return
+        val manager = notificationManager(ctx) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            tr("Доступ к телефону", "Control of the phone"),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = tr("Агент спрашивает разрешение видеть экран и нажимать", "The agent asks to see the screen and tap")
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
+        manager.createNotificationChannel(channel)
     }
 
-    private fun cancelNotification() {
-        runCatching { app?.getSystemService(NotificationManager::class.java)?.cancel(NOTIF) }
+    private fun dropNotification() {
+        runCatching { context?.let { notificationManager(it)?.cancel(NOTIF) } }
     }
 }

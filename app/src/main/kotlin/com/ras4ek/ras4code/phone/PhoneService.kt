@@ -21,7 +21,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
@@ -38,40 +37,41 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The accessibility service behind phone_*. It reads the UI tree, sends gestures, takes
- * screenshots and keeps a mint sign over the screen while the agent has control.
+ * Accessibility service behind the phone_* tools. It reads the view tree, performs taps
+ * and swipes, writes into focused fields, takes screenshots, opens apps and installs APKs.
+ * While the person's permission is active a small mint "take back" pill floats on screen.
  */
 class PhoneService : AccessibilityService() {
-    private val main = Handler(Looper.getMainLooper())
-    private var indicator: TextView? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var pill: TextView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        applyIndicator()
+        refreshPill()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        hideIndicator()
+        removePill()
         super.onDestroy()
     }
 
-    // ---- overlay sign -------------------------------------------------------
+    // ---- floating "take control back" pill --------------------------------
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun applyIndicator() {
-        if (PhoneService.indicatorWanted && PhoneControl.active()) showIndicator() else hideIndicator()
+    private fun refreshPill() {
+        if (WantedIndicator && PhoneControl.active()) addPill() else removePill()
     }
 
-    private fun showIndicator() {
-        if (indicator != null) return
-        val tv = TextView(this).apply {
+    private fun addPill() {
+        if (pill != null) return
+        val view = TextView(this).apply {
             text = tr("Забрать управление", "Take control back")
             contentDescription = tr("Нажмите, чтобы забрать управление у агента", "Take control back from the agent — tap to take it back")
             setTextColor(Color.parseColor("#00201C"))
@@ -85,7 +85,7 @@ class PhoneService : AccessibilityService() {
             elevation = dp(4).toFloat()
             setOnClickListener { PhoneControl.revoke() }
         }
-        val lp = WindowManager.LayoutParams(
+        val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -99,195 +99,199 @@ class PhoneService : AccessibilityService() {
             y = dp(72)
         }
         runCatching {
-            getSystemService(WindowManager::class.java).addView(tv, lp)
-            indicator = tv
+            val manager = getSystemService(WindowManager::class.java)
+            manager.addView(view, params)
+            pill = view
         }
     }
 
-    private fun hideIndicator() {
-        val view = indicator ?: return
-        indicator = null
+    private fun removePill() {
+        val view = pill ?: return
+        pill = null
         runCatching { getSystemService(WindowManager::class.java).removeViewImmediate(view) }
+    }
+
+    // ---- main-thread bridge -------------------------------------------------
+
+    private fun <T> onMain(timeoutMs: Long = 5000, fallback: T, work: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return try {
+                work()
+            } catch (_: Throwable) {
+                fallback
+            }
+        }
+        val box = AtomicReference<T>(fallback)
+        val done = CountDownLatch(1)
+        uiHandler.post {
+            try {
+                box.set(work())
+            } catch (_: Throwable) {
+                // keep the fallback value
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        return box.get()
     }
 
     // ---- screen -------------------------------------------------------------
 
     fun screenSize(): Point {
-        val p = Point()
-        if (Build.VERSION.SDK_INT >= 30) {
+        val size = Point()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching {
-                val b = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
-                p.set(b.width(), b.height())
+                val bounds = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+                size.set(bounds.width(), bounds.height())
             }
         }
-        if (p.x <= 0 || p.y <= 0) {
+        if (size.x <= 0 || size.y <= 0) {
             val dm = resources.displayMetrics
-            p.set(dm.widthPixels, dm.heightPixels)
+            size.set(dm.widthPixels, dm.heightPixels)
         }
-        return p
-    }
-
-    private fun <T> onMain(timeoutMs: Long = 5000, fallback: T, block: () -> T): T {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return try {
-                block()
-            } catch (_: Throwable) {
-                fallback
-            }
-        }
-        val ref = AtomicReference<T>(fallback)
-        val latch = CountDownLatch(1)
-        main.post {
-            try {
-                ref.set(block())
-            } catch (_: Throwable) {
-            } finally {
-                latch.countDown()
-            }
-        }
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        return ref.get()
+        return size
     }
 
     fun uiTree(): String = onMain(6000, "Screen is not available.") {
         val root = rootInActiveWindow ?: return@onMain "No active window."
-        val size = screenSize()
-        val sb = StringBuilder()
-        sb.append("Screen: ${size.x}x${size.y} (tap/swipe coordinates are these pixels)\n")
-        val count = IntArray(1)
-        walk(root, 0, sb, count)
-        if (count[0] >= 400) sb.append("… cut at 400 nodes\n")
-        sb.toString()
+        val screen = screenSize()
+        val text = StringBuilder()
+        text.append("Screen: ${screen.x}x${screen.y} (tap/swipe coordinates are these pixels)\n")
+        val counter = intArrayOf(0)
+        appendNode(root, 0, text, counter)
+        if (counter[0] >= NODE_LIMIT) text.append("… cut at $NODE_LIMIT nodes\n")
+        text.toString()
     }
 
-    private fun walk(node: AccessibilityNodeInfo, depth: Int, sb: StringBuilder, count: IntArray) {
-        if (count[0] >= 400) return
+    private fun appendNode(node: AccessibilityNodeInfo, depth: Int, out: StringBuilder, counter: IntArray) {
+        if (counter[0] >= NODE_LIMIT || depth > 40) return
         if (!node.isVisibleToUser) return
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (rect.width() <= 0 || rect.height() <= 0) return
-        count[0]++
-        val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
-        if (depth > 0) sb.append("  ".repeat(depth.coerceAtMost(12)))
-        sb.append(cls)
-        val id = node.viewIdResourceName?.substringAfterLast('/')
-        if (!id.isNullOrEmpty()) sb.append(" #").append(id)
-        val text = if (node.isPassword) "•••" else node.text?.toString()?.trim()?.replace(Regex("\\s+"), " ")?.take(140)
-        if (!text.isNullOrEmpty()) sb.append(" \"").append(text).append('"')
-        val desc = node.contentDescription?.toString()?.trim()?.replace(Regex("\\s+"), " ")?.take(140)
-        if (!desc.isNullOrEmpty()) sb.append(" about=\"").append(desc).append('"')
-        sb.append(" [").append(rect.left).append(',').append(rect.top).append("][")
-            .append(rect.right).append(',').append(rect.bottom).append(']')
-        val flags = ArrayList<String>()
-        if (node.isClickable) flags += "click"
-        if (node.isLongClickable) flags += "hold"
-        if (node.isEditable) flags += "edit"
-        if (node.isFocusable) flags += "focus"
-        if (node.isFocused) flags += "focused"
-        if (node.isScrollable) flags += "scroll"
-        if (node.isCheckable) flags += if (node.isChecked) "checked" else "unchecked"
-        if (node.isSelected) flags += "selected"
-        if (!node.isEnabled) flags += "disabled"
-        if (flags.isNotEmpty()) sb.append(' ').append(flags.joinToString(" "))
-        sb.append('\n')
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            walk(child, depth + 1, sb, count)
-            if (count[0] >= 400) break
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) return
+        counter[0]++
+        if (depth > 0) out.append("  ".repeat(depth.coerceAtMost(12)))
+        val simple = node.className?.toString()?.substringAfterLast('.') ?: "View"
+        out.append(simple)
+        node.viewIdResourceName?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }?.let { out.append(" #").append(it) }
+        val spoken = if (node.isPassword) "•••" else clean(node.text)
+        if (spoken.isNotEmpty()) out.append(" \"").append(spoken).append('"')
+        val about = clean(node.contentDescription)
+        if (about.isNotEmpty()) out.append(" about=\"").append(about).append('"')
+        out.append(" [").append(bounds.left).append(',').append(bounds.top).append("][")
+            .append(bounds.right).append(',').append(bounds.bottom).append(']')
+        val marks = ArrayList<String>(6)
+        if (node.isClickable) marks += "click"
+        if (node.isLongClickable) marks += "hold"
+        if (node.isEditable) marks += "edit"
+        if (node.isFocusable) marks += "focus"
+        if (node.isFocused) marks += "focused"
+        if (node.isScrollable) marks += "scroll"
+        if (node.isCheckable) marks += if (node.isChecked) "checked" else "unchecked"
+        if (node.isSelected) marks += "selected"
+        if (!node.isEnabled) marks += "disabled"
+        if (marks.isNotEmpty()) out.append(' ').append(marks.joinToString(" "))
+        out.append('\n')
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            appendNode(child, depth + 1, out, counter)
+            if (counter[0] >= NODE_LIMIT) break
         }
     }
+
+    private fun clean(raw: CharSequence?): String =
+        raw?.toString()?.trim()?.replace(WHITESPACE, " ")?.take(140).orEmpty()
 
     // ---- gestures -----------------------------------------------------------
 
-    private fun sendGesture(desc: GestureDescription, timeoutMs: Long): Boolean {
-        val call = CountDownLatch(1)
-        val done = CountDownLatch(1)
-        val ok = AtomicBoolean(false)
-        main.post {
+    private fun dispatch(gesture: GestureDescription, timeoutMs: Long): Boolean {
+        val accepted = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val success = AtomicBoolean(false)
+        uiHandler.post {
             try {
-                val sent = dispatchGesture(desc, object : GestureResultCallback() {
-                    override fun onCompleted(g: GestureDescription?) {
-                        ok.set(true)
-                        done.countDown()
+                val sent = dispatchGesture(gesture, object : GestureResultCallback() {
+                    override fun onCompleted(description: GestureDescription?) {
+                        success.set(true)
+                        finished.countDown()
                     }
 
-                    override fun onCancelled(g: GestureDescription?) {
-                        done.countDown()
+                    override fun onCancelled(description: GestureDescription?) {
+                        finished.countDown()
                     }
-                }, main)
-                if (!sent) done.countDown()
+                }, uiHandler)
+                if (!sent) finished.countDown()
             } catch (_: Throwable) {
-                done.countDown()
+                finished.countDown()
             } finally {
-                call.countDown()
+                accepted.countDown()
             }
         }
-        call.await(1500, TimeUnit.MILLISECONDS)
-        return done.await(timeoutMs, TimeUnit.MILLISECONDS) && ok.get()
+        accepted.await(1500, TimeUnit.MILLISECONDS)
+        return finished.await(timeoutMs, TimeUnit.MILLISECONDS) && success.get()
     }
 
     fun tap(x: Int, y: Int, hold: Boolean = false): Boolean {
-        val size = screenSize()
-        val px = x.coerceIn(0, size.x - 1).toFloat()
-        val py = y.coerceIn(0, size.y - 1).toFloat()
-        val path = Path().apply { moveTo(px, py) }
+        val bounds = screenSize()
+        val sx = x.coerceIn(0, (bounds.x - 1).coerceAtLeast(0)).toFloat()
+        val sy = y.coerceIn(0, (bounds.y - 1).coerceAtLeast(0)).toFloat()
         val duration = if (hold) 650L else 60L
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(sx, sy) }, 0, duration))
             .build()
-        return sendGesture(g, duration + 4000)
+        return dispatch(gesture, duration + 4000)
     }
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Int): Boolean {
-        val size = screenSize()
-        val ax = x1.coerceIn(0, size.x - 1).toFloat()
-        val ay = y1.coerceIn(0, size.y - 1).toFloat()
-        val bx = x2.coerceIn(0, size.x - 1).toFloat()
-        val by = y2.coerceIn(0, size.y - 1).toFloat()
-        val duration = ms.coerceIn(50, 3000).toLong()
+        val bounds = screenSize()
+        val maxX = (bounds.x - 1).coerceAtLeast(0)
+        val maxY = (bounds.y - 1).coerceAtLeast(0)
         val path = Path().apply {
-            moveTo(ax, ay)
-            lineTo(bx, by)
+            moveTo(x1.coerceIn(0, maxX).toFloat(), y1.coerceIn(0, maxY).toFloat())
+            lineTo(x2.coerceIn(0, maxX).toFloat(), y2.coerceIn(0, maxY).toFloat())
         }
-        val g = GestureDescription.Builder()
+        val duration = ms.coerceIn(50, 3000).toLong()
+        val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
             .build()
-        return sendGesture(g, duration + 4000)
+        return dispatch(gesture, duration + 4000)
     }
 
-    private data class Hit(val label: String, val x: Int, val y: Int, val clicked: Boolean)
+    private class Target(val label: String, val x: Int, val y: Int, val clicked: Boolean)
 
     fun tapText(query: String): String {
-        val hit = onMain<Hit?>(6000, null) {
+        val needle = query.trim()
+        val hit = onMain<Target?>(6000, null) {
             val root = rootInActiveWindow ?: return@onMain null
-            val node = findText(root, query.trim()) ?: return@onMain null
-            var target: AccessibilityNodeInfo? = node
-            while (target != null && !target.isClickable) target = target.parent
-            val chosen = target ?: node
+            val node = searchText(root, needle) ?: return@onMain null
+            var clickable: AccessibilityNodeInfo? = node
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+            val chosen = clickable ?: node
             val rect = Rect()
             chosen.getBoundsInScreen(rect)
-            val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: query).trim().take(80)
-            val x = rect.centerX()
-            val y = rect.centerY()
-            val clicked = chosen.isClickable && runCatching {
+            val label = clean(node.text).ifEmpty { clean(node.contentDescription).ifEmpty { needle } }.take(80)
+            val acted = chosen.isClickable && runCatching {
                 chosen.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }.getOrDefault(false)
-            Hit(label, x, y, clicked)
+            Target(label, rect.centerX(), rect.centerY(), acted)
         } ?: return "Nothing on the screen has \"$query\" in its text or description."
         if (hit.clicked) return "Tapped \"${hit.label}\"."
-        val ok = tap(hit.x, hit.y)
-        return if (ok) "Tapped \"${hit.label}\" at ${hit.x},${hit.y}." else "The tap didn't go through."
+        return if (tap(hit.x, hit.y)) {
+            "Tapped \"${hit.label}\" at ${hit.x},${hit.y}."
+        } else {
+            "The tap didn't go through."
+        }
     }
 
-    private fun findText(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
+    private fun searchText(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
         if (query.isEmpty() || !node.isVisibleToUser) return null
         val text = node.text?.toString().orEmpty()
-        val desc = node.contentDescription?.toString().orEmpty()
-        if (text.contains(query, ignoreCase = true) || desc.contains(query, ignoreCase = true)) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findText(child, query)
-            if (found != null) return found
+        val about = node.contentDescription?.toString().orEmpty()
+        if (text.contains(query, ignoreCase = true) || about.contains(query, ignoreCase = true)) return node
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            searchText(child, query)?.let { return it }
         }
         return null
     }
@@ -295,22 +299,22 @@ class PhoneService : AccessibilityService() {
     fun writeText(text: String, append: Boolean): String =
         onMain(5000, "No text field has focus. Tap one first.") {
             val root = rootInActiveWindow ?: return@onMain "No text field has focus. Tap one first."
-            val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findFocusedEditable(root)
+            val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: firstFocusedEditable(root)
                 ?: return@onMain "No text field has focus. Tap one first."
-            if (!node.isEditable) return@onMain "No text field has focus. Tap one first."
-            val old = if (append) node.text?.toString().orEmpty() else ""
-            val args = Bundle()
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, old + text)
-            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) "Written."
+            if (!field.isEditable) return@onMain "No text field has focus. Tap one first."
+            val previous = if (append) field.text?.toString().orEmpty() else ""
+            val arguments = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, previous + text)
+            }
+            if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) "Written."
             else "Couldn't write into the focused field."
         }
 
-    private fun findFocusedEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun firstFocusedEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isFocused && node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findFocusedEditable(child)
-            if (found != null) return found
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            firstFocusedEditable(child)?.let { return it }
         }
         return null
     }
@@ -324,41 +328,42 @@ class PhoneService : AccessibilityService() {
             "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
             else -> return "Unknown key \"$name\". Use back, home, recents, notifications or quick_settings."
         }
-        val ok = onMain(4000, false) { performGlobalAction(action) }
-        return if (ok) "Pressed $name." else "Android didn't do $name."
+        val worked = onMain(4000, false) { performGlobalAction(action) }
+        return if (worked) "Pressed $name." else "Android didn't do $name."
     }
 
-    // ---- apps, links, screenshots, apk -------------------------------------
+    // ---- apps, links, screenshots, APKs -------------------------------------
 
     fun apps(): String {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val list = packageManager.queryIntentActivities(intent, 0)
-        val apps = LinkedHashMap<String, String>()
-        for (ri in list) {
-            val pkg = ri.activityInfo?.packageName ?: continue
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val entries = LinkedHashMap<String, String>()
+        for (info in packageManager.queryIntentActivities(launcher, 0)) {
+            val pkg = info.activityInfo?.packageName ?: continue
             if (pkg == packageName) continue
-            val label = runCatching { ri.loadLabel(packageManager).toString() }.getOrDefault(pkg)
-            if (pkg !in apps || label.length < apps[pkg].orEmpty().length) apps[pkg] = label
+            val title = runCatching { info.loadLabel(packageManager).toString() }.getOrDefault(pkg)
+            val old = entries[pkg]
+            if (old == null || title.length < old.length) entries[pkg] = title
         }
-        if (apps.isEmpty()) return "No apps to open."
-        return apps.entries.sortedBy { it.value.lowercase() }.joinToString("\n") { "${it.value} — ${it.key}" }
+        if (entries.isEmpty()) return "No apps to open."
+        return entries.entries.sortedBy { it.value.lowercase() }.joinToString("\n") { "${it.value} — ${it.key}" }
     }
 
-    private fun launchFor(target: String): Intent? {
-        val t = target.trim()
-        if (t.isEmpty()) return null
-        if (t.startsWith("http://") || t.startsWith("https://") || t.contains("://")) {
-            return Intent(Intent.ACTION_VIEW, Uri.parse(t)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun launchIntent(target: String): Intent? {
+        val clean = target.trim()
+        if (clean.isEmpty()) return null
+        if (clean.startsWith("http://") || clean.startsWith("https://") || clean.contains("://")) {
+            return Intent(Intent.ACTION_VIEW, Uri.parse(clean)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return packageManager.getLaunchIntentForPackage(t)?.apply {
+        return packageManager.getLaunchIntentForPackage(clean)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
     }
 
     fun open(target: String, label: String = target): String {
-        val intent = launchFor(target) ?: return "There's no such app, or it can't be opened."
-        val started = runCatching { startActivity(intent) }.isSuccess
-        if (started) return if (target == TIKTOK) "TikTok is in front." else "Opened $label."
+        val intent = launchIntent(target) ?: return "There's no such app, or it can't be opened."
+        if (runCatching { startActivity(intent) }.isSuccess) {
+            return if (target == TIKTOK) "TikTok is in front." else "Opened $label."
+        }
         notifyToOpen(intent, label)
         return "Android didn't let this open $label from the background, so the person has a notification to tap. Tell them, then try again."
     }
@@ -367,39 +372,50 @@ class PhoneService : AccessibilityService() {
         val intent = packageManager.getLaunchIntentForPackage(pkg)
             ?: return "There's no such app, or it can't be opened."
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        val started = runCatching { startActivity(intent) }.isSuccess
+        val shown = runCatching { startActivity(intent) }.isSuccess
         val name = if (pkg == TIKTOK) "TikTok" else "the app"
-        if (started) return "$name is in front."
+        if (shown) return "$name is in front."
         notifyToOpen(intent, name)
         return "Android didn't let this open $name from the background, so the person has a notification to tap. Tell them, then try again."
     }
 
     private fun notifyToOpen(intent: Intent, label: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(OPEN_CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(OPEN_CHANNEL, tr("Открыть приложение", "Open an app"), NotificationManager.IMPORTANCE_HIGH))
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(OPEN_CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    OPEN_CHANNEL,
+                    tr("Открыть приложение", "Open an app"),
+                    NotificationManager.IMPORTANCE_HIGH,
+                ),
+            )
         }
-        val pi = PendingIntent.getActivity(this, OPEN_NOTIF, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, OPEN_CHANNEL)
+        val tap = PendingIntent.getActivity(
+            this, OPEN_NOTIF, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val note = Notification.Builder(this, OPEN_CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(tr("Нажмите, чтобы открыть ", "Tap to open ") + label)
             .setContentText(tr("Android не дал агенту открыть приложение из фона.", "Android didn't let the agent open it from the background."))
-            .setContentIntent(pi)
+            .setContentIntent(tap)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_CALL)
             .setPriority(Notification.PRIORITY_HIGH)
             .build()
-        runCatching { nm.notify(OPEN_NOTIF, n) }
+        runCatching { manager.notify(OPEN_NOTIF, note) }
     }
 
     fun installApk(path: String): String {
         val clean = path.trim().removePrefix("file://")
-        val file = File(clean)
-        if (!file.isFile) return "There's no apk at $clean."
+        val apk = File(clean)
+        if (!apk.isFile) return "There's no apk at $clean."
         if (!packageManager.canRequestPackageInstalls()) {
             runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
             }
             return "Ras4.Code needs permission to install apps. Allow \"Install unknown apps\" for Ras4.Code on the screen that opened, then call phone_install_apk again."
         }
@@ -407,19 +423,19 @@ class PhoneService : AccessibilityService() {
         var sessionId = -1
         try {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            params.setSize(file.length())
+            params.setSize(apk.length())
             sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
-                session.openWrite("base.apk", 0, file.length()).use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
+                session.openWrite("base.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { input -> input.copyTo(out) }
                     session.fsync(out)
                 }
-                val result = Intent(this, InstallResult::class.java)
+                val callback = Intent(this, InstallResult::class.java)
                     .setAction(ACTION_INSTALL_RESULT)
                     .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val pi = PendingIntent.getBroadcast(this, sessionId, result, flags)
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+                val pi = PendingIntent.getBroadcast(this, sessionId, callback, flags)
                 session.commit(pi.intentSender)
             }
             return "Android is now asking to confirm the install. Check with phone_ui."
@@ -430,38 +446,39 @@ class PhoneService : AccessibilityService() {
     }
 
     fun screenshot(): Bitmap? {
-        if (Build.VERSION.SDK_INT < 30) return null
-        val latch = CountDownLatch(1)
-        val result = AtomicReference<Bitmap?>(null)
-        main.post {
-            hideIndicator()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val done = CountDownLatch(1)
+        val picture = AtomicReference<Bitmap?>(null)
+        uiHandler.post {
+            removePill()
             try {
                 takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         try {
-                            val hb = screenshot.hardwareBuffer
-                            val wrapped = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
-                            result.set(wrapped?.copy(Bitmap.Config.ARGB_8888, false))
-                            hb.close()
+                            val buffer = screenshot.hardwareBuffer
+                            val wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                            picture.set(wrapped?.copy(Bitmap.Config.ARGB_8888, false))
+                            buffer.close()
                         } catch (_: Throwable) {
+                            // an unreadable frame is reported as a null bitmap
                         } finally {
-                            applyIndicator()
-                            latch.countDown()
+                            refreshPill()
+                            done.countDown()
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        applyIndicator()
-                        latch.countDown()
+                        refreshPill()
+                        done.countDown()
                     }
                 })
             } catch (_: Throwable) {
-                applyIndicator()
-                latch.countDown()
+                refreshPill()
+                done.countDown()
             }
         }
-        latch.await(10, TimeUnit.SECONDS)
-        return result.get()
+        done.await(10, TimeUnit.SECONDS)
+        return picture.get()
     }
 
     companion object {
@@ -469,20 +486,25 @@ class PhoneService : AccessibilityService() {
         const val ACTION_INSTALL_RESULT = "com.ras4ek.ras4code.INSTALL_RESULT"
         private const val OPEN_CHANNEL = "phone_open"
         private const val OPEN_NOTIF = 7002
+        private const val NODE_LIMIT = 400
+        private val WHITESPACE = Regex("\\s+")
 
         @Volatile
         var instance: PhoneService? = null
             private set
 
         @Volatile
-        private var indicatorWanted = false
+        private var WantedIndicator = false
 
         fun setIndicator(on: Boolean) {
-            indicatorWanted = on
-            val svc = instance ?: return
-            val work = { runCatching { svc.applyIndicator() } }
-            if (Looper.myLooper() == Looper.getMainLooper()) work()
-            else Handler(Looper.getMainLooper()).post { work() }
+            WantedIndicator = on
+            val service = instance ?: return
+            val action = { runCatching { service.refreshPill() } }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                action()
+            } else {
+                Handler(Looper.getMainLooper()).post { action() }
+            }
         }
 
         fun connected(): Boolean = instance != null
