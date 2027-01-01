@@ -405,7 +405,8 @@ class BookSearch {
             val o = docs.optJSONObject(i) ?: continue
             val identifier = o.optString("identifier", "").trim()
             if (identifier.isBlank()) continue
-            val title = cleanText(optText(o, "title")).ifBlank { continue }
+            val title = cleanText(optText(o, "title"))
+            if (title.isBlank()) continue
             val coll = o.optJSONArray("collection")
             var blocked = false
             if (coll != null) {

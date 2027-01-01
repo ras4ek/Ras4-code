@@ -63,7 +63,7 @@ class TtsService : Service() {
             session.setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() { handleResume() }
                 override fun onPause() { pausePlayback() }
-                override fun onStop() { handleStop() }
+                override fun onStop() { handleStop(-1) }
                 override fun onSkipToNext() { playNextChapter() }
                 override fun onSkipToPrevious() { playPrevChapter() }
             })
@@ -639,7 +639,7 @@ class TtsService : Service() {
         val quality = when (v.quality) {
             Voice.QUALITY_VERY_HIGH -> "очень высокое качество"
             Voice.QUALITY_HIGH -> "высокое качество"
-            Voice.QUALITY_MEDIUM -> "среднее качество"
+            Voice.QUALITY_NORMAL -> "среднее качество"
             Voice.QUALITY_LOW -> "низкое качество"
             else -> "обычное качество"
         }
