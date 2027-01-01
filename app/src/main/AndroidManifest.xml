@@ -35,12 +35,12 @@
             android:name=".tts.TtsService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
-
-        <queries>
-            <intent>
-                <action android:name="android.intent.action.TTS_SERVICE" />
-            </intent>
-        </queries>
     </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
 </manifest>
