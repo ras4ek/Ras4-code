@@ -1,0 +1,8 @@
+-dontwarn org.jspecify.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-keep class org.jsoup.** { *; }
+-keep class com.ras4ek.books.data.** { *; }
+-keep class com.ras4ek.books.tts.** { *; }
+-keepattributes Signature,*Annotation*,InnerClasses,EnclosingMethod

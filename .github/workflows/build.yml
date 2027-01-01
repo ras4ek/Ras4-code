@@ -1,0 +1,117 @@
+name: Build Rastek Books
+
+on:
+  push:
+    branches: [rastek-books]
+    tags: ["books-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rastek-books-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform and build tools
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+          cache-read-only: false
+
+      - name: Restore signing keystore
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: keys/rastekbooks.p12
+          key: rastek-books-keystore-v1
+
+      - name: Create signing keystore if missing
+        if: steps.keystore-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p keys
+          keytool -genkeypair \
+            -keystore keys/rastekbooks.p12 \
+            -storetype PKCS12 \
+            -alias rastekbooks \
+            -storepass rastekbooks \
+            -keypass rastekbooks \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Rastek Books,O=Rastek,C=RU"
+
+      - name: Build release
+        run: |
+          gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Align and sign APK
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED" ]; then
+            UNSIGNED="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          fi
+          ls -la app/build/outputs/apk/release
+          mkdir -p out
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" out/Rastek.Books.aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks keys/rastekbooks.p12 \
+            --ks-pass pass:rastekbooks \
+            --ks-key-alias rastekbooks \
+            --key-pass pass:rastekbooks \
+            --out out/Rastek.Books.apk \
+            out/Rastek.Books.aligned.apk
+          rm -f out/Rastek.Books.aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs out/Rastek.Books.apk
+          ls -lh out/Rastek.Books.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rastek.Books-apk
+          path: out/Rastek.Books.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/books-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"; DISPLAY_TAG="${TAG#books-}"
+          NOTES="Rastek Books ${DISPLAY_TAG} — читай, слушай, становись гением."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/Rastek.Books.apk --clobber
+          else
+            gh release create "$TAG" out/Rastek.Books.apk \
+              --title "Rastek Books ${DISPLAY_TAG}" \
+              --notes "$NOTES" \
+              --latest
+          fi

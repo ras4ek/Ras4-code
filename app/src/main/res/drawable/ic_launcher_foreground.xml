@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- subtle violet halo -->
+    <path
+        android:fillColor="#1E1B3A"
+        android:pathData="M54,20a34,34 0,1 0,0.1 0z" />
+    <!-- spark -->
+    <path
+        android:fillColor="#8B7CFF"
+        android:pathData="M54,17 L56.6,25.4 L65,28 L56.6,30.6 L54,39 L51.4,30.6 L43,28 L51.4,25.4 Z" />
+    <!-- left page -->
+    <path
+        android:fillColor="#F5C26B"
+        android:pathData="M53,39 C46,35 38,34 29,35 L29,73 C38,72 46,73 53,77 Z" />
+    <!-- right page -->
+    <path
+        android:fillColor="#FFE3AE"
+        android:pathData="M55,39 C62,35 70,34 79,35 L79,73 C70,72 62,73 55,77 Z" />
+    <!-- spine -->
+    <path
+        android:fillColor="#C9933F"
+        android:pathData="M53,39 L55,39 L55,77 L53,77 Z" />
+    <!-- text lines left -->
+    <path
+        android:fillColor="#8A5B1E"
+        android:pathData="M35,44 C39,43.6 43,44.1 47,45.6 L47,47.6 C43,46.2 39,45.8 35,46.2 Z M35,51 C39,50.6 43,51.1 47,52.6 L47,54.6 C43,53.2 39,52.8 35,53.2 Z M35,58 C39,57.6 43,58.1 47,59.6 L47,61.6 C43,60.2 39,59.8 35,60.2 Z" />
+    <!-- text lines right -->
+    <path
+        android:fillColor="#A36F26"
+        android:pathData="M61,45.6 C65,44.1 69,43.6 73,44 L73,46.2 C69,45.8 65,46.2 61,47.6 Z M61,52.6 C65,51.1 69,50.6 73,51 L73,53.2 C69,52.8 65,53.2 61,54.6 Z M61,59.6 C65,58.1 69,57.6 73,58 L73,60.2 C69,59.8 65,60.2 61,61.6 Z" />
+    <!-- ribbon -->
+    <path
+        android:fillColor="#FF6B6B"
+        android:pathData="M63,77 L63,91 L67,87.5 L71,91 L71,75.2 Z" />
+</vector>
