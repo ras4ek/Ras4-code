@@ -42,6 +42,7 @@ import com.ras4ek.books.data.LibraryItem
 import com.ras4ek.books.data.ParsedBook
 import com.ras4ek.books.tts.TtsController
 import com.ras4ek.books.tts.TtsState
+import com.ras4ek.books.tts.TtsStatus
 import com.ras4ek.books.ui.LocalRastekApp
 import com.ras4ek.books.ui.components.InfoDialog
 import com.ras4ek.books.ui.components.OrnamentDivider
@@ -206,7 +207,9 @@ private fun TextReader(item: LibraryItem, parsed: ParsedBook, onBack: () -> Unit
 
     fun onFinishBook() {
         val idx = safeChapter
-        awardReadingChapter(idx)
+        // The last chapter may already have been rewarded by the TTS service.
+        val narratedLast = tts.bookId == book.id && tts.status == TtsStatus.COMPLETED && tts.chapterIndex == idx
+        if (!narratedLast) awardReadingChapter(idx)
         val first = app.store.markFinished(book.id, idx, paragraphs.size + 1)
         finishFirstTime = first
         showFinishDialog = true

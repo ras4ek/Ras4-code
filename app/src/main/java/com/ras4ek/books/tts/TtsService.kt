@@ -137,6 +137,8 @@ class TtsService : Service() {
 
     private fun handleStart() {
         val book = TtsController.queueBook ?: return
+        // A new narration session must not inherit a pending sleep timer from the previous book.
+        stopTimerSilently()
         activeBookId = book.id
         activeToken = TtsController.sessionToken
         if (!ttsReady || tts == null) {

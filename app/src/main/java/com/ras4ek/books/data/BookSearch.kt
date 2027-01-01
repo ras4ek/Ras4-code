@@ -73,6 +73,49 @@ object Http {
         @Suppress("UNREACHABLE_CODE")
         ByteArray(0)
     }
+
+    suspend fun postForm(
+        url: String,
+        formBody: String,
+        connectTimeoutMs: Int = 15000,
+        readTimeoutMs: Int = 30000,
+        maxBytes: Long = 16L * 1024 * 1024
+    ): String = withContext(Dispatchers.IO) {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            conn.doOutput = true
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Accept-Language", "ru,en;q=0.8")
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+            val payload = formBody.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(payload.size)
+            conn.outputStream.use { it.write(payload) }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            val len = conn.contentLengthLong
+            if (len > maxBytes) throw IOException("Файл слишком большой для загрузки")
+            val out = ByteArrayOutputStream(if (len in 1..maxBytes) len.toInt() else 8192)
+            conn.inputStream.use { inp ->
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r < 0) break
+                    total += r
+                    if (total > maxBytes) throw IOException("Файл слишком большой для загрузки")
+                    out.write(buf, 0, r)
+                }
+            }
+            String(out.toByteArray(), Charsets.UTF_8)
+        } finally {
+            conn.disconnect()
+        }
+    }
 }
 
 data class SearchResults(
